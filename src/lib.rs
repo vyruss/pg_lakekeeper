@@ -2,8 +2,8 @@
 //! `--cfg lakekeeper_spi` so that its PostgreSQL backend runs every statement
 //! through SPI in the backend that serves the request.
 //!
-//! - Background workers serve Lakekeeper's REST API over HTTP, and others run its
-//!   task queues.
+//! - Background workers serve Lakekeeper's REST API over HTTP, and another runs
+//!   its task queues.
 //! - `request` answers one REST request inside the caller's transaction.
 //! - `migrate` applies Lakekeeper's migrations inside the caller's transaction.
 
@@ -46,9 +46,10 @@ const EXTENSION_SCHEMA: &str = "pglakekeeper";
 
 static DATABASE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(Some(c"postgres"));
 static LISTEN_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(Some(c"127.0.0.1:8181"));
-static HTTP_WORKERS: GucSetting<i32> = GucSetting::<i32>::new(2);
+static HTTP_WORKERS: GucSetting<i32> = GucSetting::<i32>::new(4);
 static WORKER_ROLE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
 static TASK_WORKERS: GucSetting<bool> = GucSetting::<bool>::new(true);
+static WORKER_IDLE_EXIT: GucSetting<i32> = GucSetting::<i32>::new(60);
 
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
@@ -79,7 +80,7 @@ pub extern "C-unwind" fn _PG_init() {
     );
     GucRegistry::define_int_guc(
         c"pg_lakekeeper.http_workers",
-        c"How many HTTP workers serve the catalog; each answers one request at a time.",
+        c"The most HTTP workers that serve the catalog; each answers one request at a time.",
         c"",
         &HTTP_WORKERS,
         0,
@@ -97,16 +98,38 @@ pub extern "C-unwind" fn _PG_init() {
     );
     GucRegistry::define_bool_guc(
         c"pg_lakekeeper.task_workers",
-        c"Whether background workers run Lakekeeper's task queues and task schedules.",
+        c"Whether a background worker runs Lakekeeper's task queues and task schedules.",
         c"",
         &TASK_WORKERS,
         GucContext::Postmaster,
         GucFlags::default(),
     );
-    worker::register(HTTP_WORKERS.get());
-    if TASK_WORKERS.get() {
+    GucRegistry::define_int_guc(
+        c"pg_lakekeeper.worker_idle_exit",
+        c"How long an HTTP worker beyond the first, or a task worker an HTTP worker started, runs idle before it exits.",
+        c"",
+        &WORKER_IDLE_EXIT,
+        1,
+        i32::MAX,
+        GucContext::Postmaster,
+        GucFlags::UNIT_S,
+    );
+    use crate::{
+        tasks::RUNNING as TASK_WORKER_RUNNING,
+        worker::{BUSY as HTTP_WORKERS_BUSY, RUNNING as HTTP_WORKERS_RUNNING},
+    };
+    pgrx::pg_shmem_init!(HTTP_WORKERS_RUNNING);
+    pgrx::pg_shmem_init!(HTTP_WORKERS_BUSY);
+    pgrx::pg_shmem_init!(TASK_WORKER_RUNNING);
+    // With no HTTP worker to start the task worker, the postmaster starts it.
+    if !worker::register(HTTP_WORKERS.get()) && TASK_WORKERS.get() {
         tasks::register();
     }
+}
+
+/// `pg_lakekeeper.worker_idle_exit`.
+fn worker_idle_exit() -> std::time::Duration {
+    std::time::Duration::from_secs(WORKER_IDLE_EXIT.get().unsigned_abs().into())
 }
 
 fn setting(value: &GucSetting<Option<CString>>) -> Option<String> {

@@ -37,7 +37,8 @@ sqlx = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeepe
 sqlx-core = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeeper.2" }
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)', 'cfg(lakekeeper_spi_test)', 'cfg(pgrx_embed)'] }
+# pgrx's `pg_shmem_init!` tests features for majors this crate does not build.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)', 'cfg(lakekeeper_spi_test)', 'cfg(pgrx_embed)', 'cfg(feature, values("pg13", "pg14", "pg19"))'] }
 
 [workspace]
 exclude = ["upstream"]

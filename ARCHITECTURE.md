@@ -340,11 +340,23 @@ transaction rolls back. When the schema of Lakekeeper's tables does not exist,
 ### The HTTP workers
 
 With the library in `shared_preload_libraries`, the postmaster binds
-`pg_lakekeeper.listen_address` once at start, and starts
-`pg_lakekeeper.http_workers` background workers, connected to
-`pg_lakekeeper.database` as `pg_lakekeeper.worker_role`, which accept connections
-on that one socket. An address that cannot be bound, for example because another
-server already serves it, is logged, and no worker starts. Each worker waits until
+`pg_lakekeeper.listen_address` once at start, and starts the first HTTP worker,
+a background worker connected to `pg_lakekeeper.database` as
+`pg_lakekeeper.worker_role`, which accepts connections on that one socket. An
+address that cannot be bound, for example because another server already serves
+it, is logged, and no worker starts.
+
+The workers count, in shared memory, how many of them run and how many answer a
+request. A worker that starts a request while every running worker is busy starts
+another as a dynamic background worker, up to `pg_lakekeeper.http_workers`, so
+that the next request finds one idle. Each worker forked from the postmaster
+inherits the listening socket. A worker accepts a connection only while it answers
+no request, so that the connection goes to a worker that answers it at once; after
+it accepted one, it accepts the next only once a request started, or after a
+second, so that a burst of connections does not all go to the worker that accepts
+first. A worker beyond the first exits once it answered no request for
+`pg_lakekeeper.worker_idle_exit`. When no `max_worker_processes` slot is free for
+another worker, the worker logs a warning and starts none. Each worker waits until
 the extension is installed and Lakekeeper's migrations are complete, then serves
 Lakekeeper's router with Lakekeeper's own HTTP server loop. Each worker answers one
 request at a time in owned mode and runs Lakekeeper's health checks between
@@ -378,30 +390,46 @@ transaction the request starts is `REPEATABLE READ` and imports that snapshot. T
 exporting transaction must still be open. The header on any other method, or a
 snapshot that cannot be imported, gets a 400 response.
 
-A worker exits on SIGTERM, and is restarted after 5 seconds unless the server is
-shutting down, as it is after an error. Before it exits, it tells the statistics
+A worker exits on SIGTERM. The first is restarted after 5 seconds unless the
+server is shutting down, as it is after an error; the others are started again
+when they are needed. Before it exits, it tells the statistics
 tracker and the cloud event publisher to finish, and waits at most 20 seconds for
 them to write and publish what they hold, as upstream's server waits for its
 services. It exits when the postmaster exits, and rereads the configuration files
 on SIGHUP. `pg_cancel_backend()` cancels the statement a worker is running.
 
-### The task workers
+### The task worker
 
-With `pg_lakekeeper.task_workers` on, the server starts four more background
-workers, each running one of Lakekeeper's background jobs with upstream's own code:
-the soft-deletion queue, which removes soft-deleted tables once they expire; the
-purge queue, which deletes a dropped table's files; the task-log cleanup queue; and
-the task schedule materializer, which creates the queues' scheduled tasks. A queue
-that `LAKEKEEPER__TASK_*_WORKERS`, or its `ICEBERG_REST__` form, sets to zero gets
-no worker. Before Lakekeeper reads its configuration, each worker's process sets
-the number of workers of its own queue to one and of the other queues to zero. A
-queue's worker runs one task at a time, so each process does too, and the engine's
-one-writer rule holds without units of work. The workers connect, wait and exit as
-the HTTP workers do; a task worker that is told to stop waits at most 20 seconds
-for its running task to finish. They run nothing while `LAKEKEEPER__MAINTENANCE_MODE`
-makes Lakekeeper read-only. The maintenance-mode switch of the management API
-covers only the process that answers it, as in Lakekeeper, so it reaches one HTTP
-worker and no task worker.
+With `pg_lakekeeper.task_workers` on, one background worker runs Lakekeeper's task
+queues with upstream's own code: the soft-deletion queue, which removes
+soft-deleted tables once they expire; the purge queue, which deletes a dropped
+table's files; and the task-log cleanup queue. A queue that
+`LAKEKEEPER__TASK_*_WORKERS`, or its `ICEBERG_REST__` form, sets to zero is not run.
+Before Lakekeeper reads its configuration, the worker's process sets the number of
+workers of each of the other queues to one. The queues' workers share one lock, which a
+worker takes before it picks a task and holds until the task ends, so the process
+runs one task at a time and the engine's one-writer rule holds without units of
+work.
+
+The first HTTP worker runs Lakekeeper's task schedule materializer, which creates
+the queues' scheduled tasks, each pass a unit of work, at the materializer's
+period. After each pass, when no task worker runs, it asks Lakekeeper how many
+tasks of each queue the task worker runs are due or have a heartbeat that expired,
+and if there are any, starts one as a dynamic background worker. The task worker
+exits once it ran no task for `pg_lakekeeper.worker_idle_exit`, with Lakekeeper's
+own idle drain: it stops picking and lets a task picked in the meantime finish
+first. A task worker that starts while another runs, which can happen after the
+first HTTP worker is restarted, exits at once. On a server with no HTTP worker,
+because `pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
+postmaster starts the task worker and restarts it after 5 seconds, and it runs the
+materializer itself, in turn with its tasks under the same lock.
+
+The task worker connects, waits and exits as the HTTP workers do; told to stop, it
+waits at most 20 seconds for its running task to finish. It runs nothing while
+`LAKEKEEPER__MAINTENANCE_MODE` makes Lakekeeper read-only, and the first HTTP worker
+then starts none. The maintenance-mode switch of the management API covers only
+the process that answers it, as in Lakekeeper, so it reaches one HTTP worker and no
+task worker.
 
 ### Configuration
 
@@ -436,11 +464,12 @@ connections belong to the runtime they were made on.
 |---|---|---|
 | `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
 | `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
-| `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
+| `pg_lakekeeper.http_workers` | `4` | the most HTTP workers that serve; `0` starts none |
 | `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
-| `pg_lakekeeper.task_workers` | `on` | whether background workers run Lakekeeper's task queues |
+| `pg_lakekeeper.task_workers` | `on` | whether a background worker runs Lakekeeper's task queues |
+| `pg_lakekeeper.worker_idle_exit` | `1min` | how long an HTTP worker beyond the first, or a task worker that an HTTP worker started, runs idle before it exits |
 
-The five settings take effect at server start.
+The six settings take effect at server start.
 
 ## Test architecture
 
@@ -531,14 +560,18 @@ rolled-back and in a committed transaction, the HTTP workers, a request that
 leaves the caller's settings unchanged, catalog writes that commit and roll back
 with the caller, a 404 response that leaves the transaction usable, a failed
 statement's SQLSTATE reaching the caller, reads at an exported snapshot over HTTP
-and inside the exporting transaction, the task workers, with none for a queue that
-`ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0` gives no workers, the signal masks of the
-threads the workers start, the task workers purging a dropped table's files and
-expiring a soft-deleted table, endpoint statistics, and the cleanup of expired
-idempotency records. Afterwards it checks, from the host, that the server
-log has audit records for requests over HTTP and through `request()`, and that NATS
-and Kafka received cloud events for a request over HTTP and none for a request
-through `request()`.
+and inside the exporting transaction, no task worker while no task is due, the
+signal masks of the threads the workers start, a task worker started to purge a
+dropped table's files that exits once idle, a task worker started again to expire
+a soft-deleted table, HTTP workers started while every one waits on a lock, up to
+`pg_lakekeeper.http_workers`, that exit once idle, endpoint statistics, and the
+cleanup of expired idempotency records; the test server sets
+`pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it checks, from the host,
+that the server log has audit records for requests over HTTP and through
+`request()`, and that NATS and Kafka received cloud events for a request over HTTP
+and none for a request through `request()`. Then it restarts the server with
+`pg_lakekeeper.http_workers` at zero and checks that the task worker runs while the
+server runs, purging the files of a table dropped through `request()`.
 
 `ci/openfga-test.sh <major>` runs the server with Lakekeeper's OpenFGA authorizer,
 an OpenFGA server, and an OpenID Connect provider that serves a key the script

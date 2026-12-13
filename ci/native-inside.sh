@@ -1,6 +1,8 @@
 #!/bin/sh
 # Tests the native part on a server that preloads the library: migrate(),
-# request() inside the caller's transaction, and the HTTP workers.
+# request() inside the caller's transaction, and the HTTP and task workers. With
+# `without-http-workers`, tests a server that runs no HTTP worker, after a run
+# without it.
 # Invoked by ci/native-test.sh; not meant to be run on a developer machine.
 set -eu
 
@@ -20,12 +22,37 @@ wait_for() {
         sleep 0.5
     done
 }
+# The number of HTTP workers and of task workers running.
+http_workers() { q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE backend_type = 'pg_lakekeeper http worker'"; }
+task_workers() { q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE backend_type = 'pg_lakekeeper task worker'"; }
 # The number of objects in the warehouse bucket under a prefix.
 objects() {
     listing=$(curl -sf --aws-sigv4 'aws:amz:local-01:s3' --user minio-root-user:minio-root-password \
         "http://minio:9000/warehouse?list-type=2&prefix=$1") || fail "cannot list the objects under $1"
     printf '%s' "$listing" | grep -o '<Key>' | wc -l | tr -d ' '
 }
+
+table='{"name": "t1", "schema": {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}}'
+
+if [ "${1:-}" = without-http-workers ]; then
+    echo '--- with no HTTP worker, the task worker runs while the server runs ---'
+    wait_for 'task workers' 30 1 task_workers
+    expect 'HTTP workers' "$(http_workers)" 0
+    prefix=$(q -c "SELECT body->'defaults'->>'prefix' FROM pglakekeeper.request('GET', '/catalog/v1/config?warehouse=wh')")
+    tables=/catalog/v1/$prefix/namespaces/kept/tables
+    table3=$(printf '%s' "$table" | sed 's/"t1"/"t3"/')
+    location=$(q -c "SELECT body->>'metadata-location' FROM pglakekeeper.request('POST', '$tables', '$table3')" \
+        | sed -n 's|^s3://warehouse/\(.*\)/metadata/.*|\1|p')
+    [ -n "$location" ] || fail 'the table was not created'
+    [ "$(objects "$location/")" -gt 0 ] || fail 'the table wrote no files'
+    expect 'drop with purge' "$(q -c "SELECT status FROM pglakekeeper.request('DELETE', '$tables/t3?purgeRequested=true')")" 204
+    wait_for 'files of the purged table' 60 0 objects "$location/"
+    # Longer than pg_lakekeeper.worker_idle_exit, which the test server sets to 2s.
+    sleep 3
+    expect 'task workers once idle' "$(task_workers)" 1
+    echo 'native tests without HTTP workers passed'
+    exit 0
+fi
 
 echo '--- migrate() runs in the caller'"'"'s transaction ---'
 q -c 'CREATE EXTENSION pg_lakekeeper'
@@ -103,9 +130,8 @@ wait "$reader"
 expect 'in-session reads in the exporting transaction' "$(sed -n '3,4p' /tmp/native/out | tr '\n' ' ')" \
     '{"namespaces": [["kept"]]} {"namespaces": [["kept"], ["later"]]} '
 
-echo '--- the task workers run, but none for a queue given no workers ---'
-expect 'task workers' "$(q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity
-    WHERE backend_type LIKE 'pg_lakekeeper task worker%'")" 3
+echo '--- no task worker runs while no task is due ---'
+expect 'task workers' "$(task_workers)" 0
 
 echo '--- the threads a worker starts run none of its signal handlers ---'
 # SIGHUP, SIGINT, SIGUSR1, SIGALRM and SIGTERM: bits 0, 1, 9, 13 and 14 of the mask.
@@ -123,7 +149,6 @@ done
 [ "$threads" -gt 0 ] || fail 'no worker started a thread to check'
 
 echo '--- a table dropped with purge loses its files ---'
-table='{"name": "t1", "schema": {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}}'
 expect 'namespace over HTTP' "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
     -d '{"namespace": ["over_http"]}' "$api$ns")" 200
 location=$(curl -s -X POST -H 'content-type: application/json' -d "$table" "$api$ns/over_http/tables" \
@@ -132,6 +157,9 @@ location=$(curl -s -X POST -H 'content-type: application/json' -d "$table" "$api
 [ "$(objects "$location/")" -gt 0 ] || fail 'the table wrote no files'
 expect 'drop with purge' "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api$ns/over_http/tables/t1?purgeRequested=true")" 204
 wait_for 'files of the purged table' 60 0 objects "$location/"
+
+echo '--- the task worker exits once no task ran for pg_lakekeeper.worker_idle_exit ---'
+wait_for 'task workers after the purge' 30 0 task_workers
 
 echo '--- a soft-deleted table expires ---'
 expect 'soft-delete warehouse' "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{
@@ -149,6 +177,31 @@ curl -s -o /dev/null -X POST -H 'content-type: application/json' -d "$table2" "$
 expect 'soft drop' "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api$soft/s/tables/t2")" 204
 expect 'the dropped table is kept as deleted' "$(q -c "SELECT count(*) FROM tabular WHERE name = 't2' AND deleted_at IS NOT NULL")" 1
 wait_for 'the soft-deleted table' 60 0 q -c "SELECT count(*) FROM tabular WHERE name = 't2'"
+
+echo '--- HTTP workers start while every one is busy, up to pg_lakekeeper.http_workers ---'
+wait_for 'HTTP workers while idle' 30 1 http_workers
+# A session holds a lock that every listing of namespaces waits for.
+rm -f /tmp/native/lock /tmp/native/locked
+mkfifo /tmp/native/lock
+psql -X -q -At -d postgres < /tmp/native/lock > /tmp/native/locked 2>&1 &
+locker=$!
+exec 4> /tmp/native/lock
+echo 'BEGIN; LOCK TABLE namespace IN ACCESS EXCLUSIVE MODE; SELECT 1;' >&4
+wait_for 'the lock' 10 1 sed -n 1p /tmp/native/locked
+listings=''
+for i in 1 2 3 4 5; do
+    curl -s --max-time 60 -o /dev/null -w '%{http_code}' "$api$ns" > "/tmp/native/listing$i" &
+    listings="$listings $!"
+done
+wait_for 'HTTP workers while every one waits' 30 4 http_workers
+echo 'COMMIT;' >&4
+exec 4>&-
+wait "$locker"
+for pid in $listings; do wait "$pid"; done
+for i in 1 2 3 4 5; do
+    expect "listing $i after the lock" "$(cat "/tmp/native/listing$i")" 200
+done
+wait_for 'HTTP workers once idle again' 30 1 http_workers
 
 echo '--- endpoint statistics are recorded ---'
 wait_for 'endpoint statistics' 30 t q -c 'SELECT count(*) > 0 FROM endpoint_statistics'

@@ -3,7 +3,8 @@
 # library in a server container, restarts the server with the library preloaded,
 # and runs ci/native-inside.sh with an S3 store, NATS and Kafka on the same
 # network. Then checks the audit records in the server log and the cloud events
-# NATS and Kafka received.
+# NATS and Kafka received. Then restarts the server with no HTTP worker and runs
+# the part of ci/native-inside.sh for that.
 set -eu
 
 pg=${1:-18}
@@ -41,8 +42,9 @@ docker run -d --name "$kafka" --network "$network" --network-alias kafka \
     -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
     -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
     -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 apache/kafka:4.1.1 >/dev/null
-# Short intervals, so that tasks, statistics and the periodic cleanup happen
-# within seconds.
+# Short intervals, so that tasks, statistics, the periodic cleanup and the exit of
+# idle workers happen within seconds. The idle exit is a server option because
+# ALTER SYSTEM before PostgreSQL 17 refuses a setting no loaded library defines.
 docker run -d --name "$container" --network "$network" -e POSTGRES_PASSWORD=postgres \
     -e LAKEKEEPER__PG_ENCRYPTION_KEY=native-test-key-not-secret -v "$root:/src:ro" \
     -e LAKEKEEPER__TASK_POLL_INTERVAL=1s -e LAKEKEEPER__ENDPOINT_STAT_FLUSH_INTERVAL=1s \
@@ -50,7 +52,8 @@ docker run -d --name "$container" --network "$network" -e POSTGRES_PASSWORD=post
     -e LAKEKEEPER__NATS_ADDRESS=nats://nats:4222 -e LAKEKEEPER__NATS_TOPIC=lakekeeper \
     -e LAKEKEEPER__KAFKA_TOPIC=lakekeeper -e 'LAKEKEEPER__KAFKA_CONFIG={"bootstrap.servers"="kafka:9092"}' \
     -v pg-lakekeeper-cargo:/cargo-home -v pg-lakekeeper-target:/target \
-    -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" >/dev/null
+    -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" \
+    postgres -c pg_lakekeeper.worker_idle_exit=2s >/dev/null
 
 wait_ready() {
     waited=0
@@ -95,3 +98,13 @@ consumed=$(docker exec "$kafka" /opt/kafka/bin/kafka-console-consumer.sh --boots
 printf '%s\n' "$consumed" | grep over_http >/dev/null || fail 'Kafka received no event for a request over HTTP'
 ! printf '%s\n' "$consumed" | grep kept >/dev/null || fail 'Kafka received an event for a request inside a transaction'
 echo 'audit records and cloud events checked'
+
+docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET pg_lakekeeper.http_workers = 0'
+docker restart "$container" >/dev/null
+wait_ready
+status=0
+docker exec "$container" /src/ci/native-inside.sh without-http-workers || status=$?
+if [ "$status" -ne 0 ]; then
+    docker logs "$container" 2>&1 | tail -40 >&2
+    exit "$status"
+fi

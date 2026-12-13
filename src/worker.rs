@@ -1,13 +1,16 @@
 //! The HTTP workers: background workers that serve Lakekeeper's REST API on one
 //! address. The postmaster binds it and the workers accept on the one socket, and
-//! each answers one request at a time, in the engine's owned mode.
+//! each answers one request at a time, in the engine's owned mode. The postmaster
+//! starts the first; a worker that starts a request while every running one is busy
+//! starts another, up to `pg_lakekeeper.http_workers`, which exits once it answered
+//! no request for `pg_lakekeeper.worker_idle_exit`.
 
 use std::{
     ffi::CString,
     os::fd::{BorrowedFd, RawFd},
     sync::{
         Arc,
-        atomic::{AtomicI32, Ordering},
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -20,17 +23,20 @@ use lakekeeper::{
         http::{Method, StatusCode},
         middleware::{self, Next},
         response::{IntoResponse, Response},
+        serve::Listener,
     },
     service::health::HealthExt,
 };
 use pgrx::{
+    PgAtomic,
     bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, BgWorkerStartTime, SignalWakeFlags},
     pg_guard, pg_sys,
 };
+use tokio::sync::Notify;
 
 use crate::{
     catalog::{self, Serving},
-    engine,
+    engine, tasks,
     unit::{TURN, UnitError, unit},
 };
 
@@ -53,38 +59,72 @@ pub(crate) const STOP_WAIT: Duration = Duration::from_secs(20);
 /// inherited by every worker it starts, or -1.
 static LISTENER: AtomicI32 = AtomicI32::new(-1);
 
-/// Binds `pg_lakekeeper.listen_address` and registers `count` HTTP workers to serve
-/// on it. The address is bound once, here in the postmaster, so that the workers
-/// share one socket and a second server that asks for the same address fails to
-/// bind it. A failure is logged and no worker is registered.
-pub fn register(count: i32) {
-    if count == 0 {
-        return;
+/// The HTTP workers running or starting.
+// SAFETY: no other shared memory is named so.
+pub static RUNNING: PgAtomic<AtomicU32> = unsafe { PgAtomic::new(c"pg_lakekeeper http workers") };
+
+/// The HTTP workers answering a request.
+// SAFETY: no other shared memory is named so.
+pub static BUSY: PgAtomic<AtomicU32> = unsafe { PgAtomic::new(c"pg_lakekeeper busy http workers") };
+
+/// Whether this worker answers a request.
+static ANSWERING: AtomicBool = AtomicBool::new(false);
+
+/// The requests this worker started to answer.
+static STARTED: AtomicU64 = AtomicU64::new(0);
+
+/// Notified when this worker starts or ends answering a request.
+static ANSWERING_CHANGED: Notify = Notify::const_new();
+
+/// How long a worker that accepted a connection waits for a request to start
+/// before it accepts another.
+const FIRST_REQUEST_WAIT: Duration = Duration::from_secs(1);
+
+/// Binds `pg_lakekeeper.listen_address` and registers the first HTTP worker to
+/// serve on it, if `most`, the most HTTP workers that may run, is not zero. The
+/// address is bound once, here in the postmaster, so that the workers share one
+/// socket and a second server that asks for the same address fails to bind it. A
+/// failure is logged and no worker is registered. Returns whether one is.
+pub fn register(most: i32) -> bool {
+    if most == 0 {
+        return false;
     }
     let address = crate::listen_address();
     let listener = match std::net::TcpListener::bind(&address) {
         Ok(listener) => listener,
         Err(e) => {
             pgrx::warning!("pg_lakekeeper cannot listen on {address}, so no HTTP worker starts: {e}");
-            return;
+            return false;
         }
     };
     LISTENER.store(std::os::fd::IntoRawFd::into_raw_fd(listener), Ordering::Relaxed);
-    for i in 0..count {
-        BackgroundWorkerBuilder::new(&format!("pg_lakekeeper http worker {i}"))
-            .set_type("pg_lakekeeper http worker")
-            .set_library("pg_lakekeeper")
-            .set_function("pglakekeeper_http_main")
-            .enable_spi_access()
-            .set_start_time(BgWorkerStartTime::RecoveryFinished)
-            .set_restart_time(Some(WAIT))
-            .load();
-    }
+    builder(false).load();
+    true
+}
+
+/// An HTTP worker: the first, which the postmaster starts and restarts, or an
+/// extra one, which exits once idle.
+fn builder(extra: bool) -> BackgroundWorkerBuilder {
+    BackgroundWorkerBuilder::new("pg_lakekeeper http worker")
+        .set_type("pg_lakekeeper http worker")
+        .set_library("pg_lakekeeper")
+        .set_function("pglakekeeper_http_main")
+        .enable_spi_access()
+        .set_start_time(BgWorkerStartTime::RecoveryFinished)
+        .set_restart_time((!extra).then_some(WAIT))
+        .set_argument(Some(pg_sys::Datum::from(usize::from(extra))))
 }
 
 #[pg_guard]
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn pglakekeeper_http_main(_arg: pg_sys::Datum) {
+pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
+    let extra = arg.value() != 0;
+    // The worker that started an extra one counted it.
+    if !extra {
+        RUNNING.get().fetch_add(1, Ordering::SeqCst);
+    }
+    // SAFETY: registers a callback that runs when this process exits.
+    unsafe { pg_sys::on_shmem_exit(Some(leave), pg_sys::Datum::from(0)) };
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP | SignalWakeFlags::SIGTERM);
     let (database, role) = (crate::setting(&crate::DATABASE), crate::setting(&crate::WORKER_ROLE));
     BackgroundWorker::connect_worker_to_spi(database.as_deref(), role.as_deref());
@@ -110,10 +150,15 @@ pub extern "C-unwind" fn pglakekeeper_http_main(_arg: pg_sys::Datum) {
 
     let stop = CancellationToken::new();
     let result = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::from_std(listener)?;
+        let listener = WhenIdle { listener: tokio::net::TcpListener::from_std(listener)?, started: None };
         let background: Vec<_> = api.background.into_iter().map(tokio::spawn).collect();
         tokio::spawn(check_health(api.health_checks, stop.clone()));
         tokio::spawn(watch(stop.clone()));
+        if extra {
+            tokio::spawn(exit_when_idle(stop.clone()));
+        } else if crate::TASK_WORKERS.get() {
+            tokio::spawn(tasks::start_when_due(stop.clone()));
+        }
         let served = serve(listener, router, stop).await;
         api.finish.await;
         let finished = async {
@@ -131,9 +176,113 @@ pub extern "C-unwind" fn pglakekeeper_http_main(_arg: pg_sys::Datum) {
     if let Err(e) = result {
         pgrx::error!("the HTTP server stopped: {e}");
     }
-    // SAFETY: exits as a backend does on SIGTERM, so that the worker is restarted
-    // unless the server is shutting down.
-    unsafe { pg_sys::proc_exit(1) };
+    // SAFETY: exits as a backend does on SIGTERM, so that the first worker is
+    // restarted unless the server is shutting down.
+    unsafe { pg_sys::proc_exit(i32::from(!extra)) };
+}
+
+/// Takes this worker out of the counts of HTTP workers when its process exits,
+/// however it exits.
+#[pg_guard]
+unsafe extern "C-unwind" fn leave(_code: i32, _arg: pg_sys::Datum) {
+    if ANSWERING.load(Ordering::SeqCst) {
+        BUSY.get().fetch_sub(1, Ordering::SeqCst);
+    }
+    RUNNING.get().fetch_sub(1, Ordering::SeqCst);
+}
+
+/// Marks this worker busy while it answers a request. When it starts one and every
+/// running HTTP worker is busy, it starts another, up to `pg_lakekeeper.http_workers`.
+struct Answering;
+
+impl Answering {
+    fn start() -> Self {
+        ANSWERING.store(true, Ordering::SeqCst);
+        STARTED.fetch_add(1, Ordering::SeqCst);
+        ANSWERING_CHANGED.notify_waiters();
+        let busy = BUSY.get().fetch_add(1, Ordering::SeqCst) + 1;
+        let most = crate::HTTP_WORKERS.get().unsigned_abs();
+        let another = RUNNING.get().fetch_update(Ordering::SeqCst, Ordering::SeqCst, |running| {
+            (busy >= running && running < most).then_some(running + 1)
+        });
+        if another.is_ok() && builder(true).load_dynamic().is_err() {
+            RUNNING.get().fetch_sub(1, Ordering::SeqCst);
+            lakekeeper::tracing::warn!("cannot start another HTTP worker: every max_worker_processes slot is in use");
+        }
+        Self
+    }
+}
+
+impl Drop for Answering {
+    fn drop(&mut self) {
+        BUSY.get().fetch_sub(1, Ordering::SeqCst);
+        ANSWERING.store(false, Ordering::SeqCst);
+        ANSWERING_CHANGED.notify_waiters();
+    }
+}
+
+/// The listening socket, which accepts a connection only while this worker
+/// answers no request, so that a connection goes to a worker that answers it at
+/// once. After it accepted one, it accepts the next only once a request started,
+/// or after [`FIRST_REQUEST_WAIT`]: a burst of connections would otherwise all go
+/// to the worker that accepts first, before the request of the first one starts.
+struct WhenIdle {
+    listener: tokio::net::TcpListener,
+    /// [`STARTED`] when the last connection was accepted.
+    started: Option<u64>,
+}
+
+impl Listener for WhenIdle {
+    type Io = tokio::net::TcpStream;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        if let Some(started) = self.started.take() {
+            let request_started = async {
+                loop {
+                    let changed = ANSWERING_CHANGED.notified();
+                    if STARTED.load(Ordering::SeqCst) != started {
+                        return;
+                    }
+                    changed.await;
+                }
+            };
+            let _waited = tokio::time::timeout(FIRST_REQUEST_WAIT, request_started).await;
+        }
+        loop {
+            let changed = ANSWERING_CHANGED.notified();
+            if ANSWERING.load(Ordering::SeqCst) {
+                changed.await;
+                continue;
+            }
+            tokio::select! {
+                accepted = Listener::accept(&mut self.listener) => {
+                    self.started = Some(STARTED.load(Ordering::SeqCst));
+                    return accepted;
+                }
+                () = changed => {}
+            }
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
+}
+
+/// Cancels `stop` once this worker answered no request for
+/// `pg_lakekeeper.worker_idle_exit`.
+async fn exit_when_idle(stop: CancellationToken) {
+    let idle = crate::worker_idle_exit();
+    loop {
+        let changed = ANSWERING_CHANGED.notified();
+        if ANSWERING.load(Ordering::SeqCst) {
+            changed.await;
+        } else if tokio::time::timeout(idle, changed).await.is_err() {
+            stop.cancel();
+            return;
+        }
+    }
 }
 
 /// Waits until this database has the extension and Lakekeeper's migrations, sets
@@ -217,7 +366,11 @@ async fn one_at_a_time(request: Request, next: Next) -> Response {
             None => return error(StatusCode::BAD_REQUEST, "the Pg-Lakekeeper-Snapshot header is not a snapshot identifier".into()),
         },
     };
-    match unit(snapshot, next.run(request)).await {
+    let answer = async {
+        let _answering = Answering::start();
+        next.run(request).await
+    };
+    match unit(snapshot, answer).await {
         Ok(response) => response,
         Err(UnitError::Snapshot(e)) => error(StatusCode::BAD_REQUEST, e),
         Err(UnitError::Commit(e)) => error(StatusCode::INTERNAL_SERVER_ERROR, e),

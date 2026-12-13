@@ -200,24 +200,33 @@ Lakekeeper stores. Some settings work differently inside PostgreSQL:
 |---|---|---|
 | `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
 | `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
-| `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
+| `pg_lakekeeper.http_workers` | `4` | the most HTTP workers that serve; `0` starts none |
 | `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
-| `pg_lakekeeper.task_workers` | `on` | whether background workers run Lakekeeper's task queues |
+| `pg_lakekeeper.task_workers` | `on` | whether a background worker runs Lakekeeper's task queues |
+| `pg_lakekeeper.worker_idle_exit` | `1min` | how long an HTTP worker beyond the first, or a task worker that an HTTP worker started, runs idle before it exits |
 
-All five take effect at server start. Each HTTP worker and each task worker takes
-one of the server's `max_worker_processes` slots: by default six of the eight that
-PostgreSQL provides, which leaves little room for parallel query and the workers of
-other extensions, so raise `max_worker_processes` to suit.
+All six take effect at server start. Each running HTTP worker and the task worker
+take one of the server's `max_worker_processes` slots. An idle server runs only the
+first HTTP worker; a busy one runs up to `pg_lakekeeper.http_workers` HTTP workers
+and the task worker, by default five of the eight slots that PostgreSQL provides,
+which leaves little room for parallel query and the workers of other extensions, so
+raise `max_worker_processes` to suit. A worker that finds no free slot is not
+started, and the running workers serve on.
 
 ### Background tasks
 
-With `pg_lakekeeper.task_workers` on, four background workers run Lakekeeper's
-background tasks: the expiry of soft-deleted tables, the purge of a dropped table's
-files, the cleanup of the task log, and the task schedules that create the cleanup
-tasks. A `LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off, and its
-worker is not started. No task runs while `LAKEKEEPER__MAINTENANCE_MODE` makes
-Lakekeeper read-only. The maintenance-mode switch of the management API covers only
-the process that answers it, as in Lakekeeper: here, one HTTP worker.
+With `pg_lakekeeper.task_workers` on, a background worker runs Lakekeeper's
+background tasks one at a time: the expiry of soft-deleted tables, the purge of a
+dropped table's files, and the cleanup of the task log. The first HTTP worker
+creates the cleanup tasks from Lakekeeper's task schedules, and starts the task
+worker when a task is due; the task worker exits once it ran no task for
+`pg_lakekeeper.worker_idle_exit`. With `pg_lakekeeper.http_workers` at `0`, the task
+worker runs while the server runs and creates the scheduled tasks itself. A
+`LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off, and any other
+number gives the queue one worker. No task runs while
+`LAKEKEEPER__MAINTENANCE_MODE` makes Lakekeeper read-only. The maintenance-mode
+switch of the management API covers only the process that answers it, as in
+Lakekeeper: here, one HTTP worker.
 
 The HTTP workers also record Lakekeeper's endpoint statistics for the requests they
 serve, and delete expired idempotency records at the interval of Lakekeeper's
@@ -243,8 +252,12 @@ The HTTP workers serve Lakekeeper's REST API, the Iceberg REST catalog and
 Lakekeeper's management API, at `pg_lakekeeper.listen_address`, so Iceberg clients
 connect as they would to a standalone Lakekeeper. The server binds the address
 when it starts and the workers share it; each worker answers one request at a
-time. If the address cannot be bound, for example because another server uses it,
-the server logs a warning and starts no HTTP worker.
+time, and accepts a connection only while it answers none. The server starts one
+HTTP worker. A worker that starts a request while every running worker is busy
+starts another, up to `pg_lakekeeper.http_workers`, and a worker beyond the first
+exits once it answered no request for `pg_lakekeeper.worker_idle_exit`. If the
+address cannot be bound, for example because another server uses it, the server
+logs a warning and starts no HTTP worker.
 
 A `GET` or `HEAD` request may name a snapshot exported with `pg_export_snapshot()`
 in the `Pg-Lakekeeper-Snapshot` header. The request is then answered at that
@@ -382,8 +395,9 @@ self-managed.
 **Background worker containment.** A misbehaving background worker affects the whole
 cluster, not just the catalog. Each HTTP worker is a background worker of its own. A
 panic in a request handler becomes a 500 response; a panic in a worker's main loop
-becomes a PostgreSQL error that ends the worker, which the postmaster restarts; a
-panic in a task a worker spawns, such as its health checks, ends only that task. In
+becomes a PostgreSQL error that ends the worker, which the postmaster restarts if
+it is one the postmaster started, and which is otherwise started again when it is
+needed; a panic in a task a worker spawns, such as its health checks, ends only that task. In
 `request()`, a panic becomes a PostgreSQL error in the calling transaction. A crash,
 such as a segmentation fault, still restarts the whole cluster, as it would in any
 extension.
