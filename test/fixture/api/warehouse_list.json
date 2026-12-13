@@ -9,7 +9,7 @@
       "delete-profile": {
         "type": "hard"
       },
-      "id": "01a11af2-88f2-7f21-bfcf-3c8f1265c632",
+      "id": "01a26cbd-0395-75bf-921d-93c78fc3e1b4",
       "managed-by": "self-managed",
       "name": "wh_hard",
       "project-id": "00000000-0000-0000-0000-000000000000",
@@ -21,6 +21,7 @@
       },
       "storage-profile": {
         "allow-alternative-protocols": null,
+        "allow-object-tagging": null,
         "assume-role-arn": null,
         "aws-kms-key-arn": null,
         "bucket": "warehouse",
@@ -37,12 +38,13 @@
         "sts-enabled": true,
         "sts-endpoint": null,
         "sts-role-arn": null,
+        "sts-session-policy-principal": null,
         "sts-session-tags": {},
         "sts-token-validity-seconds": 3600,
         "type": "s3"
       },
       "updated-at": null,
-      "warehouse-id": "01a11af2-88f2-7f21-bfcf-3c8f1265c632"
+      "warehouse-id": "01a26cbd-0395-75bf-921d-93c78fc3e1b4"
     },
     {
       "allowed-format-versions": [
@@ -54,7 +56,7 @@
         "expiration-seconds": 86400,
         "type": "soft"
       },
-      "id": "01a11af2-8928-7093-9114-577cfc8b406c",
+      "id": "01a26cbd-03c0-75e2-9735-b809bf655a4a",
       "managed-by": "self-managed",
       "name": "wh_soft",
       "project-id": "00000000-0000-0000-0000-000000000000",
@@ -66,6 +68,7 @@
       },
       "storage-profile": {
         "allow-alternative-protocols": null,
+        "allow-object-tagging": null,
         "assume-role-arn": null,
         "aws-kms-key-arn": null,
         "bucket": "warehouse",
@@ -82,12 +85,13 @@
         "sts-enabled": true,
         "sts-endpoint": null,
         "sts-role-arn": null,
+        "sts-session-policy-principal": null,
         "sts-session-tags": {},
         "sts-token-validity-seconds": 3600,
         "type": "s3"
       },
-      "updated-at": "2026-10-08T09:57:44.952511Z",
-      "warehouse-id": "01a11af2-8928-7093-9114-577cfc8b406c"
+      "updated-at": "2026-12-13T00:10:56.404937Z",
+      "warehouse-id": "01a26cbd-03c0-75e2-9735-b809bf655a4a"
     }
   ]
 }

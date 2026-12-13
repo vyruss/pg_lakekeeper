@@ -1,17 +1,17 @@
 {
   "grants": [
     {
-      "created-at": "2026-10-08T09:57:45.803223Z",
+      "created-at": "2026-12-13T00:10:57.301427Z",
       "principal": {
-        "role": "01a11af2-889a-7030-8714-d72bc298a5c8"
+        "role": "01a26cbd-0347-7361-85fb-1e6fd707f54b"
       },
       "privilege": "use",
       "recognized": true,
       "resource": {
         "type": "warehouse",
-        "warehouse-id": "01a11af2-88f2-7f21-bfcf-3c8f1265c632"
+        "warehouse-id": "01a26cbd-0395-75bf-921d-93c78fc3e1b4"
       }
     }
   ],
-  "next-page-token": "MSYxNzkxNDUzNDY1ODAzMjIzJmI2MWQzMWI0LWMyZmUtMTFmMS1hODM3LTZiZGNmMTM3OTI3Yw"
+  "next-page-token": "MSYxNzk3MTIwNjU3MzAxNDI3JmFiNzljNjAwLWY2ODktMTFmMS04OTIyLTlmMDI4YWUzNDQwYg"
 }

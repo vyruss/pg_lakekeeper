@@ -1,10 +1,10 @@
 {
-  "next-page-token": "MSYxNzkxNDUzNDY1NjYyMDA4JjAxYTExYWYyLThjM2QtNzkyMy1iNzc4LWM5MjdhYWU4ZGVkMA",
+  "next-page-token": "MSYxNzk3MTIwNjU3MTU2NzkzJjAxYTI2Y2JkLTA3MDQtNzI2Yi05N2M2LTkxOGNkYWJmM2MyZA",
   "tag-definitions": [
     {
-      "created-at": "2026-10-08T09:57:45.643191Z",
+      "created-at": "2026-12-13T00:10:57.137635Z",
       "description": "Carries personally identifiable information",
-      "id": "01a11af2-8c2b-7de2-89d0-406bf191b9ce",
+      "id": "01a26cbd-06f1-772a-9e7a-47a57e74b269",
       "name": "pii",
       "scope": [
         "warehouse",
@@ -18,9 +18,9 @@
       "value-kind": "marker"
     },
     {
-      "created-at": "2026-10-08T09:57:45.653608Z",
+      "created-at": "2026-12-13T00:10:57.148540Z",
       "description": null,
-      "id": "01a11af2-8c35-7c80-a897-09ed9ccaeb83",
+      "id": "01a26cbd-06fc-763a-acdd-eccab6e26714",
       "name": "owner",
       "scope": [
         "warehouse",
@@ -34,9 +34,9 @@
       "value-kind": "free-text"
     },
     {
-      "created-at": "2026-10-08T09:57:45.662008Z",
+      "created-at": "2026-12-13T00:10:57.156793Z",
       "description": null,
-      "id": "01a11af2-8c3d-7923-b778-c927aae8ded0",
+      "id": "01a26cbd-0704-726b-97c6-918cdabf3c2d",
       "name": "tier",
       "scope": [
         "warehouse",

@@ -8,16 +8,16 @@
     "last-column-id": 11,
     "last-partition-id": 1000,
     "last-sequence-number": 2,
-    "last-updated-ms": 1791453466000,
-    "location": "s3://warehouse/hard/01a11af2-89c9-7d01-9b5c-8b526777f564",
+    "last-updated-ms": 1797120656572,
+    "location": "s3://warehouse/hard/01a26cbd-045b-706f-8e6c-4133ea1a3d9e",
     "metadata-log": [
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-89c9-7d01-9b5c-8b526777f564/metadata/00000-01a11af2-89c9-7d01-9b5c-8b644df39fbb.gz.metadata.json",
-        "timestamp-ms": 1791453465034
+        "metadata-file": "s3://warehouse/hard/01a26cbd-045b-706f-8e6c-4133ea1a3d9e/metadata/00000-01a26cbd-045b-706f-8e6c-4134dc6559a9.gz.metadata.json",
+        "timestamp-ms": 1797120656475
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-89c9-7d01-9b5c-8b526777f564/metadata/00001-01a11af2-8a01-79c0-8736-ea4ee44054ed.gz.metadata.json",
-        "timestamp-ms": 1791453465000
+        "metadata-file": "s3://warehouse/hard/01a26cbd-045b-706f-8e6c-4133ea1a3d9e/metadata/00001-01a26cbd-04a1-7214-96dc-a31f474e3250.gz.metadata.json",
+        "timestamp-ms": 1797120656545
       }
     ],
     "partition-specs": [
@@ -136,14 +136,30 @@
     "snapshot-log": [
       {
         "snapshot-id": 3001,
-        "timestamp-ms": 1791453465000
+        "timestamp-ms": 1797120656000
       },
       {
         "snapshot-id": 3002,
-        "timestamp-ms": 1791453466000
+        "timestamp-ms": 1797120657000
       }
     ],
     "snapshots": [
+      {
+        "manifest-list": "s3://warehouse/hard/sales/eu/orders/metadata/snap-3001.avro",
+        "schema-id": 0,
+        "sequence-number": 1,
+        "snapshot-id": 3001,
+        "summary": {
+          "added-data-files": "2",
+          "added-records": "100",
+          "operation": "append",
+          "total-data-files": "2",
+          "total-delete-files": "0",
+          "total-files-size": "2048",
+          "total-records": "100"
+        },
+        "timestamp-ms": 1797120656000
+      },
       {
         "manifest-list": "s3://warehouse/hard/sales/eu/orders/metadata/snap-3002.avro",
         "parent-snapshot-id": 3001,
@@ -162,23 +178,7 @@
           "total-files-size": "3072",
           "total-records": "150"
         },
-        "timestamp-ms": 1791453466000
-      },
-      {
-        "manifest-list": "s3://warehouse/hard/sales/eu/orders/metadata/snap-3001.avro",
-        "schema-id": 0,
-        "sequence-number": 1,
-        "snapshot-id": 3001,
-        "summary": {
-          "added-data-files": "2",
-          "added-records": "100",
-          "operation": "append",
-          "total-data-files": "2",
-          "total-delete-files": "0",
-          "total-files-size": "2048",
-          "total-records": "100"
-        },
-        "timestamp-ms": 1791453465000
+        "timestamp-ms": 1797120657000
       }
     ],
     "sort-orders": [
@@ -212,7 +212,7 @@
         "statistics-path": "s3://warehouse/hard/sales/eu/orders/metadata/stats-3002.puffin"
       }
     ],
-    "table-uuid": "01a11af2-89c9-7d01-9b5c-8b526777f564"
+    "table-uuid": "01a26cbd-045b-706f-8e6c-4133ea1a3d9e"
   },
-  "metadata-location": "s3://warehouse/hard/01a11af2-89c9-7d01-9b5c-8b526777f564/metadata/00002-01a11af2-8a1e-7951-abd2-80b284d20849.gz.metadata.json"
+  "metadata-location": "s3://warehouse/hard/01a26cbd-045b-706f-8e6c-4133ea1a3d9e/metadata/00002-01a26cbd-04bc-77c6-9a69-716385d751ee.gz.metadata.json"
 }

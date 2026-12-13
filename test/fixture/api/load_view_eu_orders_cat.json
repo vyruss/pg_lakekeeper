@@ -2,7 +2,7 @@
   "metadata": {
     "current-version-id": 1,
     "format-version": 1,
-    "location": "s3://warehouse/hard/01a11af2-8c0c-79a1-954f-f96ebad34946",
+    "location": "s3://warehouse/hard/01a26cbd-06d5-77a9-b34e-bbad906c28c5",
     "properties": {},
     "schemas": [
       {
@@ -20,7 +20,7 @@
     ],
     "version-log": [
       {
-        "timestamp-ms": 1791453465612,
+        "timestamp-ms": 1797120657109,
         "version-id": 1
       }
     ],
@@ -42,11 +42,11 @@
         "summary": {
           "engine-name": "fixture"
         },
-        "timestamp-ms": 1791453465612,
+        "timestamp-ms": 1797120657109,
         "version-id": 1
       }
     ],
-    "view-uuid": "01a11af2-8c0c-79a1-954f-f96ebad34946"
+    "view-uuid": "01a26cbd-06d5-77a9-b34e-bbad906c28c5"
   },
-  "metadata-location": "s3://warehouse/hard/01a11af2-8c0c-79a1-954f-f96ebad34946/metadata/00000-01a11af2-8c0c-79a1-954f-f96ebad34946.gz.metadata.json"
+  "metadata-location": "s3://warehouse/hard/01a26cbd-06d5-77a9-b34e-bbad906c28c5/metadata/00000-01a26cbd-06d5-77a9-b34e-bbad906c28c5.gz.metadata.json"
 }

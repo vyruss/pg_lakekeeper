@@ -30,6 +30,11 @@ ORDER BY c.relname, a.attnum;
  _sqlx_migrations              | success                       | boolean                  | t        | 
  _sqlx_migrations              | checksum                      | bytea                    | t        | 
  _sqlx_migrations              | execution_time                | bigint                   | t        | 
+ cache_change_log              | id                            | bigint                   | t        | 
+ cache_change_log              | xid                           | xid8                     | t        | 
+ cache_change_log              | domain                        | text                     | t        | 
+ cache_change_log              | keys                          | text[]                   | t        | 
+ cache_change_log              | changed_at                    | timestamp with time zone | t        | 
  current_view_metadata_version | view_id                       | uuid                     | t        | 
  current_view_metadata_version | version_id                    | integer                  | t        | 
  current_view_metadata_version | created_at                    | timestamp with time zone | t        | 
@@ -38,7 +43,7 @@ ORDER BY c.relname, a.attnum;
  endpoint_statistics           | endpoint_statistics_id        | uuid                     | t        | 
  endpoint_statistics           | warehouse_id                  | uuid                     | f        | 
  endpoint_statistics           | project_id                    | text                     | t        | 
- endpoint_statistics           | matched_path                  | api_endpoints            | t        | 
+ endpoint_statistics           | matched_path                  | text                     | t        | C
  endpoint_statistics           | status_code                   | integer                  | t        | 
  endpoint_statistics           | count                         | bigint                   | t        | 
  endpoint_statistics           | timestamp                     | timestamp with time zone | t        | 
@@ -73,7 +78,7 @@ ORDER BY c.relname, a.attnum;
  grant_assignment              | created_at                    | timestamp with time zone | t        | 
  idempotency_record            | idempotency_key               | uuid                     | t        | 
  idempotency_record            | warehouse_id                  | uuid                     | t        | 
- idempotency_record            | operation                     | api_endpoints            | t        | 
+ idempotency_record            | operation                     | text                     | t        | 
  idempotency_record            | http_status                   | integer                  | t        | 
  idempotency_record            | created_at                    | timestamp with time zone | t        | 
  namespace                     | namespace_id                  | uuid                     | t        | 
@@ -300,6 +305,7 @@ ORDER BY c.relname, a.attnum;
  task                          | entity_name                   | text[]                   | f        | case_insensitive
  task                          | entity_type                   | entity_type              | t        | 
  task                          | project_id                    | text                     | t        | 
+ task                          | resource_demand               | bigint                   | f        | 
  task_config                   | warehouse_id                  | uuid                     | f        | 
  task_config                   | queue_name                    | text                     | t        | 
  task_config                   | config                        | jsonb                    | t        | 
@@ -328,6 +334,21 @@ ORDER BY c.relname, a.attnum;
  task_log                      | entity_name                   | text[]                   | f        | case_insensitive
  task_log                      | entity_type                   | entity_type              | t        | 
  task_log                      | project_id                    | text                     | t        | 
+ task_log                      | resource_demand               | bigint                   | f        | 
+ task_schedule                 | schedule_id                   | uuid                     | t        | 
+ task_schedule                 | project_id                    | text                     | t        | 
+ task_schedule                 | warehouse_id                  | uuid                     | f        | 
+ task_schedule                 | queue_name                    | text                     | t        | 
+ task_schedule                 | schedule_key                  | text                     | t        | 
+ task_schedule                 | interval_seconds              | bigint                   | t        | 
+ task_schedule                 | anchor                        | timestamp with time zone | t        | 
+ task_schedule                 | payload                       | jsonb                    | t        | 
+ task_schedule                 | enabled                       | boolean                  | t        | 
+ task_schedule                 | next_run_at                   | timestamp with time zone | t        | 
+ task_schedule                 | missed_runs                   | bigint                   | t        | 
+ task_schedule                 | spec_version                  | smallint                 | t        | 
+ task_schedule                 | created_at                    | timestamp with time zone | t        | 
+ task_schedule                 | updated_at                    | timestamp with time zone | f        | 
  users                         | id                            | text                     | t        | 
  users                         | name                          | text                     | f        | 
  users                         | email                         | text                     | f        | 
@@ -405,7 +426,7 @@ ORDER BY c.relname, a.attnum;
  warehouse_statistics_history  | timestamp                     | timestamp with time zone | t        | 
  warehouse_statistics_history  | created_at                    | timestamp with time zone | t        | 
  warehouse_statistics_history  | updated_at                    | timestamp with time zone | f        | 
-(381 rows)
+(402 rows)
 
 SELECT t.typname, e.enumlabel
 FROM pg_catalog.pg_type t

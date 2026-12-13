@@ -6,8 +6,8 @@
     "format-version": 1,
     "last-column-id": 1,
     "last-partition-id": 999,
-    "last-updated-ms": 1791453465268,
-    "location": "s3://warehouse/hard/01a11af2-8ab3-7cc2-a2d1-93c7f183043f",
+    "last-updated-ms": 1797120656742,
+    "location": "s3://warehouse/hard/01a26cbd-0565-747a-bf01-35506934daaa",
     "partition-spec": [],
     "partition-specs": [
       {
@@ -15,6 +15,7 @@
         "spec-id": 0
       }
     ],
+    "refs": {},
     "schema": {
       "fields": [
         {
@@ -47,7 +48,7 @@
         "order-id": 0
       }
     ],
-    "table-uuid": "01a11af2-8ab3-7cc2-a2d1-93c7f183043f"
+    "table-uuid": "01a26cbd-0565-747a-bf01-35506934daaa"
   },
-  "metadata-location": "s3://warehouse/hard/01a11af2-8ab3-7cc2-a2d1-93c7f183043f/metadata/00000-01a11af2-8ab4-7201-a4bc-241fa454c030.gz.metadata.json"
+  "metadata-location": "s3://warehouse/hard/01a26cbd-0565-747a-bf01-35506934daaa/metadata/00000-01a26cbd-0566-704e-908d-ce67f2861d93.gz.metadata.json"
 }
