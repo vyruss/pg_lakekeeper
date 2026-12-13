@@ -9,6 +9,23 @@ api=http://127.0.0.1:8181
 q() { psql -v ON_ERROR_STOP=1 -X -At -d postgres "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
 expect() { [ "$2" = "$3" ] || fail "$1: expected '$3', got '$2'"; }
+# Runs a command until it prints `want`, for at most `secs` seconds.
+wait_for() {
+    what=$1 secs=$2 want=$3
+    shift 3
+    tries=0
+    until got=$("$@") && [ "$got" = "$want" ]; do
+        tries=$((tries + 1))
+        [ "$tries" -lt $((secs * 2)) ] || fail "$what: expected '$want' within ${secs}s, got '$got'"
+        sleep 0.5
+    done
+}
+# The number of objects in the warehouse bucket under a prefix.
+objects() {
+    listing=$(curl -sf --aws-sigv4 'aws:amz:local-01:s3' --user minio-root-user:minio-root-password \
+        "http://minio:9000/warehouse?list-type=2&prefix=$1") || fail "cannot list the objects under $1"
+    printf '%s' "$listing" | grep -o '<Key>' | wc -l | tr -d ' '
+}
 
 echo '--- migrate() runs in the caller'"'"'s transaction ---'
 q -c 'CREATE EXTENSION pg_lakekeeper'
@@ -85,5 +102,61 @@ exec 3>&-
 wait "$reader"
 expect 'in-session reads in the exporting transaction' "$(sed -n '3,4p' /tmp/native/out | tr '\n' ' ')" \
     '{"namespaces": [["kept"]]} {"namespaces": [["kept"], ["later"]]} '
+
+echo '--- the task workers run, but none for a queue given no workers ---'
+expect 'task workers' "$(q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity
+    WHERE backend_type LIKE 'pg_lakekeeper task worker%'")" 3
+
+echo '--- the threads a worker starts run none of its signal handlers ---'
+# SIGHUP, SIGINT, SIGUSR1, SIGALRM and SIGTERM: bits 0, 1, 9, 13 and 14 of the mask.
+signals=$((0x6203))
+threads=0
+for pid in $(q -c "SELECT pid FROM pg_catalog.pg_stat_activity WHERE backend_type LIKE 'pg_lakekeeper%'"); do
+    for task in /proc/"$pid"/task/*; do
+        [ "${task##*/}" != "$pid" ] || continue
+        blocked=$(sed -n 's/^SigBlk:[[:space:]]*//p' "$task/status")
+        [ $((0x${blocked#????????} & signals)) -eq "$signals" ] ||
+            fail "thread $(cat "$task/comm") of worker $pid does not block the server's signals: $blocked"
+        threads=$((threads + 1))
+    done
+done
+[ "$threads" -gt 0 ] || fail 'no worker started a thread to check'
+
+echo '--- a table dropped with purge loses its files ---'
+table='{"name": "t1", "schema": {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}}'
+expect 'namespace over HTTP' "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d '{"namespace": ["over_http"]}' "$api$ns")" 200
+location=$(curl -s -X POST -H 'content-type: application/json' -d "$table" "$api$ns/over_http/tables" \
+    | sed -n 's|.*"metadata-location":"s3://warehouse/\([^"]*\)/metadata/.*|\1|p')
+[ -n "$location" ] || fail 'the table was not created'
+[ "$(objects "$location/")" -gt 0 ] || fail 'the table wrote no files'
+expect 'drop with purge' "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api$ns/over_http/tables/t1?purgeRequested=true")" 204
+wait_for 'files of the purged table' 60 0 objects "$location/"
+
+echo '--- a soft-deleted table expires ---'
+expect 'soft-delete warehouse' "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{
+    "warehouse-name": "soft",
+    "delete-profile": {"type": "soft", "expiration-seconds": 2},
+    "storage-profile": {"type": "s3", "bucket": "soft", "region": "local-01",
+        "endpoint": "http://minio:9000", "path-style-access": true, "flavor": "s3-compat", "sts-enabled": false},
+    "storage-credential": {"type": "s3", "credential-type": "access-key",
+        "aws-access-key-id": "minio-root-user", "aws-secret-access-key": "minio-root-password"}}' \
+    "$api/management/v1/warehouse")" 201
+soft=/catalog/v1/$(q -c "SELECT body->'defaults'->>'prefix' FROM pglakekeeper.request('GET', '/catalog/v1/config?warehouse=soft')")/namespaces
+curl -s -o /dev/null -X POST -H 'content-type: application/json' -d '{"namespace": ["s"]}' "$api$soft"
+table2=$(printf '%s' "$table" | sed 's/"t1"/"t2"/')
+curl -s -o /dev/null -X POST -H 'content-type: application/json' -d "$table2" "$api$soft/s/tables"
+expect 'soft drop' "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api$soft/s/tables/t2")" 204
+expect 'the dropped table is kept as deleted' "$(q -c "SELECT count(*) FROM tabular WHERE name = 't2' AND deleted_at IS NOT NULL")" 1
+wait_for 'the soft-deleted table' 60 0 q -c "SELECT count(*) FROM tabular WHERE name = 't2'"
+
+echo '--- endpoint statistics are recorded ---'
+wait_for 'endpoint statistics' 30 t q -c 'SELECT count(*) > 0 FROM endpoint_statistics'
+
+echo '--- expired idempotency records are cleaned up ---'
+q -c "INSERT INTO idempotency_record (idempotency_key, warehouse_id, operation, http_status, created_at)
+    SELECT gen_random_uuid(), warehouse_id, 'createNamespace', 200, now() - interval '1 day'
+    FROM warehouse WHERE warehouse_name = 'wh'" >/dev/null
+wait_for 'expired idempotency records' 30 0 q -c "SELECT count(*) FROM idempotency_record WHERE created_at < now() - interval '1 hour'"
 
 echo 'native tests passed'

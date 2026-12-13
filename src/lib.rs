@@ -2,7 +2,8 @@
 //! `--cfg lakekeeper_spi` so that its PostgreSQL backend runs every statement
 //! through SPI in the backend that serves the request.
 //!
-//! - Background workers serve Lakekeeper's REST API over HTTP.
+//! - Background workers serve Lakekeeper's REST API over HTTP, and others run its
+//!   task queues.
 //! - `request` answers one REST request inside the caller's transaction.
 //! - `migrate` applies Lakekeeper's migrations inside the caller's transaction.
 
@@ -15,6 +16,8 @@ mod engine;
 #[cfg(feature = "upstream-tests")]
 mod harness;
 mod migrate;
+mod tasks;
+mod unit;
 mod worker;
 
 use std::ffi::CString;
@@ -45,6 +48,7 @@ static DATABASE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::ne
 static LISTEN_ADDRESS: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(Some(c"127.0.0.1:8181"));
 static HTTP_WORKERS: GucSetting<i32> = GucSetting::<i32>::new(2);
 static WORKER_ROLE: GucSetting<Option<CString>> = GucSetting::<Option<CString>>::new(None);
+static TASK_WORKERS: GucSetting<bool> = GucSetting::<bool>::new(true);
 
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
@@ -91,7 +95,18 @@ pub extern "C-unwind" fn _PG_init() {
         GucContext::Postmaster,
         GucFlags::default(),
     );
+    GucRegistry::define_bool_guc(
+        c"pg_lakekeeper.task_workers",
+        c"Whether background workers run Lakekeeper's task queues and task schedules.",
+        c"",
+        &TASK_WORKERS,
+        GucContext::Postmaster,
+        GucFlags::default(),
+    );
     worker::register(HTTP_WORKERS.get());
+    if TASK_WORKERS.get() {
+        tasks::register();
+    }
 }
 
 fn setting(value: &GucSetting<Option<CString>>) -> Option<String> {
@@ -129,14 +144,32 @@ fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .on_thread_start(|| {
-            // SAFETY: changes only the signal mask of the thread being started.
-            unsafe {
-                let mut all = std::mem::zeroed::<libc::sigset_t>();
-                libc::sigfillset(&mut all);
-                libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
-            }
+            block_signals();
         })
         .build()
+}
+
+/// Blocks every signal in the calling thread, and in the threads it starts from now
+/// on, and returns the mask it had.
+fn block_signals() -> libc::sigset_t {
+    // SAFETY: changes only the signal mask of the calling thread.
+    unsafe {
+        let mut all = std::mem::zeroed::<libc::sigset_t>();
+        let mut had = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigfillset(&mut all);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &all, &mut had);
+        had
+    }
+}
+
+/// Runs `start` with every signal blocked, so that a thread it starts runs none of
+/// PostgreSQL's signal handlers, which expect the backend's own thread.
+fn without_signals<T>(start: impl FnOnce() -> T) -> T {
+    let had = block_signals();
+    let started = start();
+    // SAFETY: restores the calling thread's own mask.
+    unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, &had, std::ptr::null_mut()) };
+    started
 }
 
 /// Sends Lakekeeper's log to the server log, filtered by `RUST_LOG` as upstream's

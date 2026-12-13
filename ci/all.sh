@@ -21,6 +21,7 @@ for pg in 18 17 16 15; do
     ci/native-test.sh "$pg"
 done
 
+ci/openfga-test.sh 18
 ci/upstream-test.sh 18
 
 echo 'all checks passed'

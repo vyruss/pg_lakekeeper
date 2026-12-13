@@ -202,6 +202,13 @@ pub fn own(snapshot: Option<CString>) -> Result<(), Box<DbError>> {
     if named { start_backend(&mut s) } else { Ok(()) }
 }
 
+/// Takes the report that the work of a logical transaction whose commit succeeded
+/// was rolled back with the backend transaction, for a process whose work is not
+/// divided into units.
+pub fn take_lost() -> bool {
+    std::mem::take(&mut state().lost)
+}
+
 /// Ends a unit of work in owned mode that did not finish, rolling back what it
 /// left open.
 pub fn abandon() {

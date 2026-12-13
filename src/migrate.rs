@@ -1,5 +1,6 @@
 //! `migrate`: applies Lakekeeper's migrations to the catalog of this database,
-//! then runs its post-migration hooks, as upstream's `migrate` command does.
+//! writes the authorization model to OpenFGA when that is the authorizer, then
+//! runs its post-migration hooks, as upstream's `migrate` command does.
 //!
 //! Upstream applies every pending migration in one transaction, so the call runs
 //! them inside the caller's transaction and the migration commits with it.
@@ -40,7 +41,11 @@ fn create_schema(schema: &str) {
 async fn run(force_idempotent_hooks: bool) -> Result<(), String> {
     let pool = pgdb::PgPool::new();
     let applied_before = migrations::applied_versions(&pool).await.map_err(|e| format!("{e:#}"))?;
-    migrations::migrate_core_only(&pool).await.map_err(|e| format!("{e:#}"))?;
+    let server_id = migrations::migrate_core_only(&pool).await.map_err(|e| format!("{e:#}"))?;
+    if lakekeeper_authz_openfga::CONFIG.is_openfga_enabled() {
+        let client = lakekeeper_authz_openfga::new_client_from_default_config().await.map_err(|e| format!("{e:#}"))?;
+        lakekeeper_authz_openfga::migrate(&client, None, server_id).await.map_err(|e| format!("{e:#}"))?;
+    }
     let options = PostMigrationHookOptions {
         repair_namespace_path_casing: force_idempotent_hooks
             || !applied_before.contains(&migrations::NAMESPACE_PATH_CASING_REPAIR_AFTER),

@@ -17,19 +17,27 @@ use lakekeeper::{
         body::{Body, to_bytes},
         http::{HeaderName, HeaderValue, Method, Request},
     },
+    service::endpoint_statistics::EndpointStatisticsMessage,
     tower::ServiceExt as _,
 };
 use pgrx::{JsonB, IntoDatum, pg_guard, pg_sys};
 
-use crate::{catalog, engine};
+use crate::{
+    catalog::{self, Serving},
+    engine,
+};
 
 /// How long the runtime runs before the backend checks for a cancel or a timeout.
 const SLICE: Duration = Duration::from_millis(100);
 
 /// The router, built on the first call of the backend, with the receiver of its
 /// statistics channel.
-static API: OnceLock<(Router, Mutex<tokio::sync::mpsc::Receiver<lakekeeper::service::endpoint_statistics::EndpointStatisticsMessage>>)> =
+static API: OnceLock<(Router, Mutex<Option<tokio::sync::mpsc::Receiver<EndpointStatisticsMessage>>>)> =
     OnceLock::new();
+
+/// The runtime every call of the backend runs on. The router keeps clients, such
+/// as OpenFGA's, whose connections belong to the runtime they were made on.
+static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 crate::v1!(pg_finfo_pglakekeeper_request);
 
@@ -112,14 +120,13 @@ pub fn joined<T>(
     detail: impl FnOnce(&T) -> Option<String>,
 ) -> T {
     check_session();
+    crate::log_to_server();
     let schema = crate::lakekeeper_schema();
     // SAFETY: GUC calls on the backend's active thread, inside its transaction.
     let nest = unsafe { pg_sys::NewGUCNestLevel() };
     pin_settings(&schema);
     engine::join(reads_at_statement_snapshot, latest);
-    let runtime = crate::runtime().unwrap_or_else(|e| pgrx::error!("cannot start the runtime: {e}"));
-    let output = drive(&runtime, work);
-    drop(runtime);
+    let output = drive(runtime(), with_spawned(work));
     drain_statistics();
     let outcome = engine::leave();
     if let Some(edata) = outcome.caught {
@@ -212,16 +219,41 @@ async fn router() -> Result<Router, String> {
         return Ok(router.clone());
     }
     let (catalog, secrets) = catalog::state();
-    let api = catalog::api(catalog, secrets).await?;
+    let api = catalog::api(catalog, secrets, Serving::InSession).await?;
     let router = api.router.clone();
     let _ = API.set((api.router, Mutex::new(api.statistics)));
     Ok(router)
 }
 
+fn runtime() -> &'static tokio::runtime::Runtime {
+    if let Some(runtime) = RUNTIME.get() {
+        return runtime;
+    }
+    let runtime = crate::runtime().unwrap_or_else(|e| pgrx::error!("cannot start the runtime: {e}"));
+    RUNTIME.get_or_init(|| runtime)
+}
+
+/// Runs `work`, then the tasks it spawned, such as the dispatch of its audit records: on the
+/// single-threaded runtime a spawned task runs only while a call drives it. Each `yield_now`
+/// lets the scheduler run every ready task, so the drain ends at the first pass that leaves
+/// no fewer tasks alive.
+async fn with_spawned<T>(work: impl Future<Output = T>) -> T {
+    let output = work.await;
+    let metrics = tokio::runtime::Handle::current().metrics();
+    loop {
+        let alive = metrics.num_alive_tasks();
+        tokio::task::yield_now().await;
+        if metrics.num_alive_tasks() >= alive {
+            return output;
+        }
+    }
+}
+
+/// Drops the endpoint statistics of the calls, which nothing records in session.
 fn drain_statistics() {
     if let Some((_, receiver)) = API.get() {
         let mut receiver = receiver.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        while receiver.try_recv().is_ok() {}
+        while receiver.as_mut().is_some_and(|r| r.try_recv().is_ok()) {}
     }
 }
 

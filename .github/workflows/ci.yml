@@ -73,6 +73,14 @@ jobs:
           submodules: true
       - run: ci/native-test.sh ${{ matrix.pg }}
 
+  openfga:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: ci/openfga-test.sh 18
+
   upstream-tests:
     runs-on: ubuntu-latest
     steps:
@@ -90,7 +98,7 @@ jobs:
 
   ci-pass:
     if: always()
-    needs: [lint, parity, test, named-schema, restore, native, upstream-tests]
+    needs: [lint, parity, test, named-schema, restore, native, openfga, upstream-tests]
     runs-on: ubuntu-latest
     steps:
       # Passes only when every job it needs succeeded.

@@ -67,9 +67,10 @@ tested on 15, 16, 17 and 18.
 `make` builds the SQL script and the shared library. The library is Lakekeeper's
 own code, built with [pgrx](https://github.com/pgcentralfoundation/pgrx); the build
 needs Rust 1.96 or newer, the PostgreSQL server development headers, `libclang`,
-and the OpenSSL and ICU development headers. Lakekeeper's source is the `upstream`
-submodule. Build and install into the PostgreSQL instance that hosts Lakekeeper's
-database (the `make install` step writes into PostgreSQL's extension and library
+the ICU development headers, a C and C++ compiler, `cmake` and `perl`, which build
+the OpenSSL, protobuf and Kafka libraries Lakekeeper links. Lakekeeper's source is
+the `upstream` submodule. Build and install into the PostgreSQL instance that hosts
+Lakekeeper's database (the `make install` step writes into PostgreSQL's extension and library
 directories and needs permission to do so):
 
 ```sh
@@ -186,23 +187,41 @@ Lakekeeper stores. Some settings work differently inside PostgreSQL:
   to; a new installation chooses that schema with `pg_lakekeeper.lakekeeper_schema`
   before `CREATE EXTENSION`.
 - Lakekeeper's caches are always off.
-- Every request is authorized by Lakekeeper's allow-all authorizer. The workers
-  refuse to start, and `request()` refuses to run, when `LAKEKEEPER__AUTHZ_BACKEND`
-  names another authorizer. Authentication is what Lakekeeper's configuration
-  selects.
-- Lakekeeper's task queues do not run: a table dropped with `purgeRequested` keeps
-  its files in the object store, a soft-deleted table is not expired, and the task
-  log is not cleaned up. The extension also publishes no events, writes no audit
-  records and records no endpoint statistics.
+- The authorizer is Lakekeeper's allow-all authorizer, or OpenFGA with
+  `LAKEKEEPER__AUTHZ_BACKEND=openfga` and the `LAKEKEEPER__OPENFGA__*` settings;
+  `migrate()` then writes the authorization model to OpenFGA. Authentication is
+  what Lakekeeper's configuration selects, such as OpenID Connect.
+- Audit records, when Lakekeeper's configuration turns them on, go to the server
+  log.
+- Cloud events go to the NATS and Kafka destinations Lakekeeper's configuration
+  names, for the requests the HTTP workers serve.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `pg_lakekeeper.database` | `postgres` | the database the HTTP workers serve the catalog of |
+| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
 | `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
 | `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
-| `pg_lakekeeper.worker_role` | empty | the role the HTTP workers connect as; empty for the bootstrap superuser |
+| `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
+| `pg_lakekeeper.task_workers` | `on` | whether background workers run Lakekeeper's task queues |
 
-All four take effect at server start.
+All five take effect at server start. Each HTTP worker and each task worker takes
+one of the server's `max_worker_processes` slots: by default six of the eight that
+PostgreSQL provides, which leaves little room for parallel query and the workers of
+other extensions, so raise `max_worker_processes` to suit.
+
+### Background tasks
+
+With `pg_lakekeeper.task_workers` on, four background workers run Lakekeeper's
+background tasks: the expiry of soft-deleted tables, the purge of a dropped table's
+files, the cleanup of the task log, and the task schedules that create the cleanup
+tasks. A `LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off, and its
+worker is not started. No task runs while `LAKEKEEPER__MAINTENANCE_MODE` makes
+Lakekeeper read-only. The maintenance-mode switch of the management API covers only
+the process that answers it, as in Lakekeeper: here, one HTTP worker.
+
+The HTTP workers also record Lakekeeper's endpoint statistics for the requests they
+serve, and delete expired idempotency records at the interval of Lakekeeper's
+health checks.
 
 ### Migrating
 
@@ -266,6 +285,12 @@ COMMIT;
 - A statement that fails aborts the calling transaction with that statement's
   error. For example, creating a namespace that already exists fails with
   SQLSTATE `23505`, where the REST API answers 409.
+- The request is authenticated and authorized as one over HTTP is: an
+  `authorization` entry in `headers` carries the caller's token.
+- The call writes its audit record when it returns, before the caller's
+  transaction commits or rolls back. The record carries only the email that the
+  token names. The call publishes no cloud event and counts toward no endpoint
+  statistics, because its changes are not done until the caller commits.
 - `request()` and `migrate()` are not granted to `PUBLIC`. They run as the calling
   role, which needs privileges on Lakekeeper's tables.
 
@@ -323,12 +348,12 @@ handling and the commit logic are upstream's Rust, reused, not rewritten in SQL.
 REST API is served from background workers, so Spark, Trino, PyIceberg, and the rest
 of the Iceberg ecosystem connect exactly as they would to a standalone Lakekeeper.
 
-This is the phase where the separate service becomes unnecessary for serving the
-catalog. Lakekeeper's task queues, which purge dropped tables' files and expire
-soft-deleted tables, do not run inside PostgreSQL yet. Upstream Lakekeeper builds
-its PostgreSQL backend without sqlx under a build flag, `--cfg lakekeeper_spi`, and
-the extension supplies the SPI engine that backend runs on; until upstream ships the
-flag, the `upstream` submodule tracks a branch that adds it.
+This is the phase where the separate service becomes unnecessary: Lakekeeper's
+REST API, its background tasks and its authorization all run inside PostgreSQL.
+Upstream Lakekeeper builds its PostgreSQL backend without sqlx under a build flag,
+`--cfg lakekeeper_spi`, and the extension supplies the SPI engine that backend
+runs on; until upstream ships the flag, the `upstream` submodule tracks a branch
+that adds it.
 
 ### Phase 3: Beyond core Lakekeeper
 
@@ -362,13 +387,6 @@ panic in a task a worker spawns, such as its health checks, ends only that task.
 `request()`, a panic becomes a PostgreSQL error in the calling transaction. A crash,
 such as a segmentation fault, still restarts the whole cluster, as it would in any
 extension.
-
-**Task queues.** Lakekeeper runs background tasks from queues: purging a dropped
-table's files, expiring soft-deleted tables, and cleaning up the task log. The
-extension does not run them yet. Its engine runs every transaction of a worker in
-one backend, one writer at a time, while the queues run several tasks at once that
-can hold a write transaction while they wait on the object store; running them
-needs a worker that gives each task its turn.
 
 **Postgres is not an HTTP server.** Hosting a tokio runtime and an axum listener inside
 the postmaster's process tree is an unusual shape. Doable, and others have done similar

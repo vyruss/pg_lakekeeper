@@ -1,7 +1,9 @@
 #!/bin/sh
 # Tests the native part against one PostgreSQL major: builds and installs the
 # library in a server container, restarts the server with the library preloaded,
-# and runs ci/native-inside.sh with an S3 store on the same network.
+# and runs ci/native-inside.sh with an S3 store, NATS and Kafka on the same
+# network. Then checks the audit records in the server log and the cloud events
+# NATS and Kafka received.
 set -eu
 
 pg=${1:-18}
@@ -9,11 +11,14 @@ root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 image=pg-lakekeeper-test:$pg
 container=pg-lakekeeper-native-$pg
 store=pg-lakekeeper-native-minio-$pg
+nats=pg-lakekeeper-native-nats-$pg
+subscriber=pg-lakekeeper-native-nats-sub-$pg
+kafka=pg-lakekeeper-native-kafka-$pg
 network=pg-lakekeeper-native-$pg
 minio=quay.io/minio/minio:RELEASE.2025-07-23T15-54-02Z
 
 cleanup() {
-    docker rm -fv "$container" "$store" >/dev/null 2>&1 || true
+    docker rm -fv "$container" "$store" "$nats" "$subscriber" "$kafka" >/dev/null 2>&1 || true
     docker network rm "$network" >/dev/null 2>&1 || true
 }
 cleanup
@@ -26,8 +31,24 @@ docker build -q -t "$image" --build-arg "PG_MAJOR=$pg" -f "$root/ci/Dockerfile.t
 docker network create "$network" >/dev/null
 docker run -d --name "$store" --network "$network" --network-alias minio \
     -e MINIO_ROOT_USER=minio-root-user -e MINIO_ROOT_PASSWORD=minio-root-password "$minio" server /data >/dev/null
+docker run -d --name "$nats" --network "$network" --network-alias nats nats:2.12.2 >/dev/null
+docker run -d --name "$subscriber" --network "$network" natsio/nats-box:0.18.1 \
+    nats sub -s nats://nats:4222 lakekeeper >/dev/null
+docker run -d --name "$kafka" --network "$network" --network-alias kafka \
+    -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+    -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092 \
+    -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+    -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+    -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+    -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 apache/kafka:4.1.1 >/dev/null
+# Short intervals, so that tasks, statistics and the periodic cleanup happen
+# within seconds.
 docker run -d --name "$container" --network "$network" -e POSTGRES_PASSWORD=postgres \
     -e LAKEKEEPER__PG_ENCRYPTION_KEY=native-test-key-not-secret -v "$root:/src:ro" \
+    -e LAKEKEEPER__TASK_POLL_INTERVAL=1s -e LAKEKEEPER__ENDPOINT_STAT_FLUSH_INTERVAL=1s \
+    -e LAKEKEEPER__HEALTH_CHECK_FREQUENCY_SECONDS=1 -e ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0 \
+    -e LAKEKEEPER__NATS_ADDRESS=nats://nats:4222 -e LAKEKEEPER__NATS_TOPIC=lakekeeper \
+    -e LAKEKEEPER__KAFKA_TOPIC=lakekeeper -e 'LAKEKEEPER__KAFKA_CONFIG={"bootstrap.servers"="kafka:9092"}' \
     -v pg-lakekeeper-cargo:/cargo-home -v pg-lakekeeper-target:/target \
     -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" >/dev/null
 
@@ -52,9 +73,25 @@ docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 \
 docker restart "$container" >/dev/null
 wait_ready
 docker run --rm --network "$network" --entrypoint sh "$minio" -c \
-    'mc alias set s3 http://minio:9000 minio-root-user minio-root-password >/dev/null && mc mb -q s3/warehouse'
+    'mc alias set s3 http://minio:9000 minio-root-user minio-root-password >/dev/null && mc mb -q s3/warehouse s3/soft'
 
 status=0
 docker exec "$container" /src/ci/native-inside.sh || status=$?
-[ "$status" -eq 0 ] || docker logs "$container" 2>&1 | tail -40 >&2
-exit "$status"
+if [ "$status" -ne 0 ]; then
+    docker logs "$container" 2>&1 | tail -40 >&2
+    exit "$status"
+fi
+
+fail() { echo "FAIL: $*" >&2; exit 1; }
+# The namespace over_http was created over HTTP and kept through request().
+audit=$(docker logs "$container" 2>&1 | grep 'lakekeeper::audit' || true)
+printf '%s\n' "$audit" | grep over_http >/dev/null || fail 'no audit record for a request over HTTP'
+printf '%s\n' "$audit" | grep kept >/dev/null || fail 'no audit record for a request inside a transaction'
+received=$(docker logs "$subscriber" 2>&1)
+printf '%s\n' "$received" | grep over_http >/dev/null || fail 'NATS received no event for a request over HTTP'
+! printf '%s\n' "$received" | grep kept >/dev/null || fail 'NATS received an event for a request inside a transaction'
+consumed=$(docker exec "$kafka" /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server kafka:9092 \
+    --topic lakekeeper --from-beginning --timeout-ms 10000 --property print.headers=true 2>/dev/null || true)
+printf '%s\n' "$consumed" | grep over_http >/dev/null || fail 'Kafka received no event for a request over HTTP'
+! printf '%s\n' "$consumed" | grep kept >/dev/null || fail 'Kafka received an event for a request inside a transaction'
+echo 'audit records and cloud events checked'

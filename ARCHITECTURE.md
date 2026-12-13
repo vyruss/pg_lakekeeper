@@ -332,8 +332,10 @@ PostgreSQL's signal handlers expect to run on the backend's own thread.
 `migrate(force_idempotent_hooks)` applies Lakekeeper's migrations and runs its
 post-migration hooks in the same way. Lakekeeper applies its pending migrations in
 one transaction, so the migration commits or rolls back with the caller's
-transaction. When the schema of Lakekeeper's tables does not exist, `migrate()`
-creates it first.
+transaction. The authorization model that `migrate()` writes to OpenFGA, when
+Lakekeeper's configuration selects that authorizer, stays written if the caller's
+transaction rolls back. When the schema of Lakekeeper's tables does not exist,
+`migrate()` creates it first.
 
 ### The HTTP workers
 
@@ -352,6 +354,24 @@ table statistics, as a backend does when it goes idle, so that autovacuum sees i
 writes; a cancel request that arrives between requests is ignored, as a backend
 ignores one that arrives while it waits for a command.
 
+A worker also runs the services upstream's server runs beside its router, each
+call to the database as a unit of work in turn with the requests (`src/unit.rs`):
+
+- the endpoint statistics tracker, which counts the worker's requests and, at
+  `LAKEKEEPER__ENDPOINT_STAT_FLUSH_INTERVAL`, hands the counts to a task that writes
+  them through Lakekeeper's PostgreSQL sink. The tracker does not wait for the
+  write, because a request that sends it a call holds the turn until the call is
+  received;
+- the audit listener, whose records go to the server log through the worker's
+  tracing subscriber, and which reads the emails and role sources it adds to a
+  record from the catalog;
+- the cloud event publisher, for the NATS, Kafka and tracing destinations
+  Lakekeeper's configuration names. The worker creates the Kafka producer, which
+  starts a thread to poll it, with every signal blocked, so that the thread runs
+  none of PostgreSQL's signal handlers;
+- Lakekeeper's cleanup of expired idempotency records, after the health checks,
+  repeated while a run deletes any, since each deletes at most 1000.
+
 A `GET` or `HEAD` request with the `Pg-Lakekeeper-Snapshot` header is answered at
 the snapshot it names, an identifier returned by `pg_export_snapshot()`: each
 transaction the request starts is `REPEATABLE READ` and imports that snapshot. The
@@ -359,9 +379,29 @@ exporting transaction must still be open. The header on any other method, or a
 snapshot that cannot be imported, gets a 400 response.
 
 A worker exits on SIGTERM, and is restarted after 5 seconds unless the server is
-shutting down, as it is after an error. It exits when the postmaster exits, and
-rereads the configuration files on SIGHUP. `pg_cancel_backend()` cancels the
-statement a worker is running.
+shutting down, as it is after an error. Before it exits, it tells the statistics
+tracker and the cloud event publisher to finish, and waits at most 20 seconds for
+them to write and publish what they hold, as upstream's server waits for its
+services. It exits when the postmaster exits, and rereads the configuration files
+on SIGHUP. `pg_cancel_backend()` cancels the statement a worker is running.
+
+### The task workers
+
+With `pg_lakekeeper.task_workers` on, the server starts four more background
+workers, each running one of Lakekeeper's background jobs with upstream's own code:
+the soft-deletion queue, which removes soft-deleted tables once they expire; the
+purge queue, which deletes a dropped table's files; the task-log cleanup queue; and
+the task schedule materializer, which creates the queues' scheduled tasks. A queue
+that `LAKEKEEPER__TASK_*_WORKERS`, or its `ICEBERG_REST__` form, sets to zero gets
+no worker. Before Lakekeeper reads its configuration, each worker's process sets
+the number of workers of its own queue to one and of the other queues to zero. A
+queue's worker runs one task at a time, so each process does too, and the engine's
+one-writer rule holds without units of work. The workers connect, wait and exit as
+the HTTP workers do; a task worker that is told to stop waits at most 20 seconds
+for its running task to finish. They run nothing while `LAKEKEEPER__MAINTENANCE_MODE`
+makes Lakekeeper read-only. The maintenance-mode switch of the management API
+covers only the process that answers it, as in Lakekeeper, so it reaches one HTTP
+worker and no task worker.
 
 ### Configuration
 
@@ -377,23 +417,30 @@ environment, the `LAKEKEEPER__*` variables a standalone Lakekeeper reads, such a
 `LAKEKEEPER__PG_ENCRYPTION_KEY` and the OpenID Connect settings. The settings of
 Lakekeeper's database connections have no effect, and `LAKEKEEPER__PG_SCHEMA`, which
 Lakekeeper's migrations and migration check read, must be unset or name the bound
-schema. The authorizer is Lakekeeper's allow-all authorizer: building the router
-fails when `LAKEKEEPER__AUTHZ_BACKEND` names another. Authentication is what
-Lakekeeper's configuration selects.
+schema. The authorizer is Lakekeeper's allow-all authorizer, or its OpenFGA
+authorizer when `LAKEKEEPER__AUTHZ_BACKEND` is `openfga`; another name is refused.
+`migrate()` writes the authorization model to OpenFGA, as upstream's `migrate`
+command does. Authentication is what Lakekeeper's configuration selects.
 
-The extension runs Lakekeeper's router and health checks, and none of its other
-services: the task queues (purge, soft-deletion expiration, task-log cleanup), the
-task schedule materializer, event publishing, audit records and endpoint
-statistics.
+A call to `request()` runs the tasks it spawns, such as the dispatch of its audit
+records, before it returns. Its audit listener reads nothing from the catalog,
+because Lakekeeper's lookups are best-effort and a failed one inside the caller's
+transaction would abort it, so its records carry only the email its token names.
+It publishes no cloud events and records no endpoint statistics, because its
+changes are not done until the caller commits. Its tracing subscriber sends
+Lakekeeper's log, audit records included, to the server log. The calls of one
+backend share a runtime: the router keeps clients, such as OpenFGA's, whose
+connections belong to the runtime they were made on.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `pg_lakekeeper.database` | `postgres` | the database the HTTP workers serve the catalog of |
+| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
 | `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
 | `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
-| `pg_lakekeeper.worker_role` | empty | the role the HTTP workers connect as; empty for the bootstrap superuser |
+| `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
+| `pg_lakekeeper.task_workers` | `on` | whether background workers run Lakekeeper's task queues |
 
-The four settings take effect at server start.
+The five settings take effect at server start.
 
 ## Test architecture
 
@@ -404,7 +451,8 @@ test/             sql/  expected/  helper/pgl_test.sql
 test/upstream/    run.sh  run-one.sh  skip.txt
 ci/               lint.sh  test.sh  inside.sh  load-db.sh
                   restore-test.sh  restore-inside.sh  canary.sh  check-parity.sh  all.sh
-                  native-test.sh  native-inside.sh  upstream-test.sh  upstream-inside.sh
+                  native-test.sh  native-inside.sh  openfga-test.sh  openfga-inside.sh
+                  upstream-test.sh  upstream-inside.sh
 ```
 
 `tools/fixture/generate.sh` brings up the pinned upstream image against PostgreSQL
@@ -478,12 +526,26 @@ and the test helpers, restores it into an empty database with
 
 `ci/native-test.sh <major>` builds the library in a server container, restarts
 the server with the library preloaded, and runs `ci/native-inside.sh` there, with
-MinIO on the same network. It covers the migration in a rolled-back and in a
-committed transaction, the HTTP workers, a request that leaves the caller's
-settings unchanged, catalog writes that commit and roll back with the caller, a
-404 response that leaves the transaction usable, a failed statement's SQLSTATE
-reaching the caller, and reads at an exported snapshot, over HTTP and inside the
-exporting transaction.
+MinIO, NATS and Kafka on the same network. It covers the migration in a
+rolled-back and in a committed transaction, the HTTP workers, a request that
+leaves the caller's settings unchanged, catalog writes that commit and roll back
+with the caller, a 404 response that leaves the transaction usable, a failed
+statement's SQLSTATE reaching the caller, reads at an exported snapshot over HTTP
+and inside the exporting transaction, the task workers, with none for a queue that
+`ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0` gives no workers, the signal masks of the
+threads the workers start, the task workers purging a dropped table's files and
+expiring a soft-deleted table, endpoint statistics, and the cleanup of expired
+idempotency records. Afterwards it checks, from the host, that the server
+log has audit records for requests over HTTP and through `request()`, and that NATS
+and Kafka received cloud events for a request over HTTP and none for a request
+through `request()`.
+
+`ci/openfga-test.sh <major>` runs the server with Lakekeeper's OpenFGA authorizer,
+an OpenFGA server, and an OpenID Connect provider that serves a key the script
+generates, and runs `ci/openfga-inside.sh` with tokens for two users signed with
+that key. It covers the authorization model `migrate()` writes, a request without
+a token refused, the user who bootstraps the server allowed to create a role and
+another user refused, over HTTP and through `request()`.
 
 `ci/upstream-test.sh <major>` runs Lakekeeper's own database tests against the
 engine. `make upstream-tests` builds the library with the `upstream-tests` feature

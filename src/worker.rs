@@ -28,7 +28,11 @@ use pgrx::{
     pg_guard, pg_sys,
 };
 
-use crate::{catalog, engine};
+use crate::{
+    catalog::{self, Serving},
+    engine,
+    unit::{TURN, UnitError, unit},
+};
 
 /// `Pg-Lakekeeper-Snapshot`, the header that names a snapshot exported with
 /// `pg_export_snapshot()`. A GET or HEAD request that has it is answered at that
@@ -41,9 +45,9 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long a worker waits between checks for the extension and the catalog.
 const WAIT: Duration = Duration::from_secs(5);
 
-/// Taken for each request and each health check, so that one unit of work at a
-/// time runs on the backend.
-static TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// How long a worker that is told to stop waits for its background tasks to
+/// finish, as long as upstream's server waits for its services.
+pub(crate) const STOP_WAIT: Duration = Duration::from_secs(20);
 
 /// The socket the HTTP workers accept connections on, bound by the postmaster and
 /// inherited by every worker it starts, or -1.
@@ -95,23 +99,34 @@ pub extern "C-unwind" fn pglakekeeper_http_main(_arg: pg_sys::Datum) {
     let api = runtime
         .block_on(unit(None, async {
             let (catalog, secrets) = catalog::state();
-            catalog::api(catalog, secrets).await
+            catalog::api(catalog, secrets, Serving::Workers).await
         }))
         .map_err(|e| e.to_string())
         .and_then(|api| api)
         .unwrap_or_else(|e| pgrx::error!("cannot build the catalog's router: {e}"));
     let router = api.router.layer(middleware::from_fn(one_at_a_time));
-    let mut statistics = api.statistics;
     let listener = inherited_listener().unwrap_or_else(|e| pgrx::error!("cannot use the listening socket: {e}"));
     pgrx::log!("pg_lakekeeper serves the catalog in schema {schema} on {}", crate::listen_address());
 
     let stop = CancellationToken::new();
     let result = runtime.block_on(async {
         let listener = tokio::net::TcpListener::from_std(listener)?;
-        tokio::spawn(async move { while statistics.recv().await.is_some() {} });
+        let background: Vec<_> = api.background.into_iter().map(tokio::spawn).collect();
         tokio::spawn(check_health(api.health_checks, stop.clone()));
         tokio::spawn(watch(stop.clone()));
-        serve(listener, router, stop).await
+        let served = serve(listener, router, stop).await;
+        api.finish.await;
+        let finished = async {
+            for task in background {
+                let _ = task.await;
+            }
+        };
+        if tokio::time::timeout(STOP_WAIT, finished).await.is_err() {
+            lakekeeper::tracing::warn!(
+                "the HTTP worker stopped before it wrote its endpoint statistics and published its cloud events"
+            );
+        }
+        served
     });
     if let Err(e) = result {
         pgrx::error!("the HTTP server stopped: {e}");
@@ -124,7 +139,7 @@ pub extern "C-unwind" fn pglakekeeper_http_main(_arg: pg_sys::Datum) {
 /// Waits until this database has the extension and Lakekeeper's migrations, sets
 /// the session's settings, and returns the schema of Lakekeeper's tables. Returns
 /// `None` if the worker is told to stop first.
-fn wait_for_catalog() -> Option<String> {
+pub(crate) fn wait_for_catalog() -> Option<String> {
     let mut logged = false;
     loop {
         let schema = BackgroundWorker::transaction(|| {
@@ -190,53 +205,6 @@ fn inherited_listener() -> std::io::Result<std::net::TcpListener> {
     Ok(listener)
 }
 
-/// Why a unit of work did not complete.
-#[derive(Debug)]
-enum UnitError {
-    /// The named snapshot could not be imported.
-    Snapshot(String),
-    /// The unit's last transaction did not commit.
-    Commit(String),
-}
-
-impl std::fmt::Display for UnitError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Snapshot(e) | Self::Commit(e) => f.write_str(e),
-        }
-    }
-}
-
-/// Runs `work` as one unit of the engine's owned mode, at `snapshot` if one is
-/// named. If `work` is dropped before it finishes, the unit is rolled back.
-async fn unit<T>(snapshot: Option<CString>, work: impl Future<Output = T>) -> Result<T, UnitError> {
-    /// Rolls back a unit that did not finish, and reports the unit's table
-    /// statistics, as a backend does when it goes idle, so that autovacuum sees its
-    /// writes.
-    struct End;
-    impl Drop for End {
-        fn drop(&mut self) {
-            engine::abandon();
-            // SAFETY: outside any transaction, which abandon() ended.
-            unsafe {
-                if !pg_sys::IsTransactionOrTransactionBlock() {
-                    pg_sys::pgstat_report_stat(false);
-                }
-            }
-        }
-    }
-    let _turn = TURN.lock().await;
-    // A cancel that arrived while the worker was idle is ignored, as a backend
-    // ignores one that arrives while it waits for a command.
-    // SAFETY: a write of the flag the signal handler sets, on the worker's thread.
-    unsafe { pg_sys::QueryCancelPending = 0 };
-    let _end = End;
-    engine::own(snapshot).map_err(|e| UnitError::Snapshot(e.message))?;
-    let output = work.await;
-    engine::finish_unit().map_err(|e| UnitError::Commit(e.message))?;
-    Ok(output)
-}
-
 /// The middleware that runs each request as a unit of work.
 async fn one_at_a_time(request: Request, next: Next) -> Response {
     let snapshot = match request.headers().get(SNAPSHOT_HEADER) {
@@ -261,14 +229,27 @@ fn error(status: StatusCode, message: String) -> Response {
     IcebergErrorResponse::from(ErrorModel::new(message, kind, status.as_u16(), None)).into_response()
 }
 
-/// Runs the health checks the router reports, each as a unit of work, at the
-/// frequency Lakekeeper is configured with.
+/// Runs the health checks the router reports, and Lakekeeper's cleanup of expired
+/// idempotency records, each as a unit of work, at the frequency Lakekeeper's
+/// health checks are configured with.
 async fn check_health(checks: Vec<Arc<dyn HealthExt + Send + Sync>>, stop: CancellationToken) {
     let every = Duration::from_secs(lakekeeper::CONFIG.health_check_frequency_seconds);
     loop {
         for check in &checks {
             if let Err(e) = unit(None, check.update_health()).await {
                 lakekeeper::tracing::warn!("health check failed: {e}");
+            }
+        }
+        // A run deletes one batch, so another follows while the last deleted any.
+        loop {
+            let cleanup = lakekeeper_storage_postgres::cleanup_expired_idempotency_records(pgdb::PgPool::new());
+            match unit(None, cleanup).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(e) => {
+                    lakekeeper::tracing::warn!("the cleanup of idempotency records failed: {e}");
+                    break;
+                }
             }
         }
         tokio::select! {
@@ -278,9 +259,12 @@ async fn check_health(checks: Vec<Arc<dyn HealthExt + Send + Sync>>, stop: Cance
     }
 }
 
-/// Stops the server on SIGTERM or when the postmaster dies, rereads the
-/// configuration files after SIGHUP, and absorbs procsignal barriers.
-async fn watch(stop: CancellationToken) {
+/// Cancels `stop` on SIGTERM or when the postmaster dies. While no unit of work
+/// runs and no transaction is open, it does what a backend does while it waits
+/// for a command: rereads the configuration files after SIGHUP, absorbs
+/// procsignal barriers, drops a cancel request, reports table statistics, and
+/// warns of committed work a task worker lost.
+pub(crate) async fn watch(stop: CancellationToken) {
     let mut reload = false;
     loop {
         tokio::time::sleep(POLL).await;
@@ -290,25 +274,28 @@ async fn watch(stop: CancellationToken) {
             return;
         }
         reload |= BackgroundWorker::sighup_received();
-        // SAFETY: a read of the flag the signal handler sets.
-        let barrier = unsafe { pg_sys::ProcSignalBarrierPending } != 0;
-        // Both wait for a moment between units; a unit's own statements absorb a
-        // barrier as they check for interrupts.
-        if (reload || barrier)
-            && let Ok(_turn) = TURN.try_lock()
-        {
-            // SAFETY: between units of work, outside any transaction, on the
-            // backend's thread, as a backend reloads its configuration and absorbs a
-            // barrier while it waits for a command.
-            unsafe {
-                if reload {
-                    pg_sys::ProcessConfigFile(pg_sys::GucContext::PGC_SIGHUP);
-                }
-                if barrier {
-                    pg_sys::ProcessProcSignalBarrier();
-                }
-            }
-            reload = false;
+        let Ok(_turn) = TURN.try_lock() else { continue };
+        // SAFETY: a read of the backend's transaction state.
+        if unsafe { pg_sys::IsTransactionOrTransactionBlock() } {
+            continue;
         }
+        // Work lost outside a unit of work, which would report it: a task worker's.
+        if engine::take_lost() {
+            pgrx::warning!(
+                "a committed catalog transaction was rolled back with another one that failed in the same session"
+            );
+        }
+        // SAFETY: outside any unit of work and transaction, on the backend's thread.
+        unsafe {
+            if reload {
+                pg_sys::ProcessConfigFile(pg_sys::GucContext::PGC_SIGHUP);
+            }
+            if pg_sys::ProcSignalBarrierPending != 0 {
+                pg_sys::ProcessProcSignalBarrier();
+            }
+            pg_sys::QueryCancelPending = 0;
+            pg_sys::pgstat_report_stat(false);
+        }
+        reload = false;
     }
 }
