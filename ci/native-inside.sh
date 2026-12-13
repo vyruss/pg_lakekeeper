@@ -25,6 +25,13 @@ wait_for() {
 # The number of HTTP workers and of task workers running.
 http_workers() { q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE backend_type = 'pg_lakekeeper http worker'"; }
 task_workers() { q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE backend_type = 'pg_lakekeeper task worker'"; }
+# Stores a task schedule that is due, under the key `$1`, and prints its id.
+due_schedule() {
+    q -q -c "INSERT INTO task_schedule (schedule_id, project_id, queue_name, schedule_key, interval_seconds, anchor, payload, next_run_at)
+        SELECT task_schedule_id(project_id, NULL, 'task_log_cleanup', '$1'), project_id, 'task_log_cleanup', '$1', 60,
+            now() - interval '1 hour', '{}', now() - interval '1 hour'
+        FROM project LIMIT 1 RETURNING schedule_id"
+}
 # The number of objects in the warehouse bucket under a prefix.
 objects() {
     listing=$(curl -sf --aws-sigv4 'aws:amz:local-01:s3' --user minio-root-user:minio-root-password \
@@ -50,6 +57,7 @@ if [ "${1:-}" = without-http-workers ]; then
     # Longer than pg_lakekeeper.worker_idle_exit, which the test server sets to 2s.
     sleep 3
     expect 'task workers once idle' "$(task_workers)" 1
+    wait_for 'the task of a due schedule' 30 1 q -c "SELECT count(*) FROM task WHERE entity_id = '$(due_schedule by-the-task-worker)'"
     echo 'native tests without HTTP workers passed'
     exit 0
 fi
@@ -133,6 +141,13 @@ expect 'in-session reads in the exporting transaction' "$(sed -n '3,4p' /tmp/nat
 echo '--- no task worker runs while no task is due ---'
 expect 'task workers' "$(task_workers)" 0
 
+echo '--- a due schedule becomes a task, and a queue given no workers starts no task worker ---'
+# ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0 gives the queue of this schedule no workers.
+wait_for 'the task of a due schedule' 30 1 q -c "SELECT count(*) FROM task WHERE entity_id = '$(due_schedule by-the-http-worker)'"
+# Two periods of the pass that would start a task worker.
+sleep 2
+expect 'task workers for a queue given no workers' "$(task_workers)" 0
+
 echo '--- the threads a worker starts run none of its signal handlers ---'
 # SIGHUP, SIGINT, SIGUSR1, SIGALRM and SIGTERM: bits 0, 1, 9, 13 and 14 of the mask.
 signals=$((0x6203))
@@ -194,6 +209,9 @@ for i in 1 2 3 4 5; do
     listings="$listings $!"
 done
 wait_for 'HTTP workers while every one waits' 30 4 http_workers
+# Time for the fifth listing to start a fifth worker, if the limit did not hold.
+sleep 2
+expect 'HTTP workers at the limit' "$(http_workers)" 4
 echo 'COMMIT;' >&4
 exec 4>&-
 wait "$locker"
@@ -202,6 +220,10 @@ for i in 1 2 3 4 5; do
     expect "listing $i after the lock" "$(cat "/tmp/native/listing$i")" 200
 done
 wait_for 'HTTP workers once idle again' 30 1 http_workers
+
+echo '--- a client that would reuse its connection opens one per request ---'
+expect 'connections of two requests in one curl' \
+    "$(curl -s -o /dev/null -o /dev/null -w '%{num_connects}' "$api/health" "$api/health")" 11
 
 echo '--- endpoint statistics are recorded ---'
 wait_for 'endpoint statistics' 30 t q -c 'SELECT count(*) > 0 FROM endpoint_statistics'

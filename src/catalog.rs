@@ -16,7 +16,7 @@ use lakekeeper::{
     limes::{Authenticator, AuthenticatorEnum},
     service::{
         ArcProjectId, ArcRoleIdent, CatalogBackendError, CatalogStore, EndpointStatisticsTrackerTx, RoleId,
-        ServerAuthentication, ServerId, State, UserId,
+        ServerAuthentication, State, UserId,
         admission::AdmissionGates,
         authn::{BuiltInAuthenticators, get_default_authenticator_from_config},
         authz::{AllowAllAuthorizer, Authorizer, ConfiguredInstanceAdmins},
@@ -147,11 +147,14 @@ pub enum Authorizers {
     OpenFga(Box<OpenFGAAuthorizer>),
 }
 
-/// The authorizer `LAKEKEEPER__AUTHZ_BACKEND` names: allow-all, or OpenFGA.
+/// The authorizer `LAKEKEEPER__AUTHZ_BACKEND` names, for the server of `catalog`:
+/// allow-all, or OpenFGA.
 ///
 /// # Errors
-/// If it names another backend, or OpenFGA cannot be reached.
-pub async fn authorizer(server_id: ServerId) -> Result<Authorizers, String> {
+/// If the catalog's server information cannot be read, the setting names another
+/// backend, or OpenFGA cannot be reached.
+pub async fn authorizer(catalog: &CatalogState) -> Result<Authorizers, String> {
+    let server_id = Store::get_server_info(catalog.clone()).await.map_err(|e| e.to_string())?.server_id();
     match &CONFIG.authz_backend {
         AuthZBackend::AllowAll => Ok(Authorizers::AllowAll(AllowAllAuthorizer { server_id })),
         AuthZBackend::External(_) if lakekeeper_authz_openfga::CONFIG.is_openfga_enabled() => Ok(Authorizers::OpenFga(
@@ -168,8 +171,7 @@ pub async fn authorizer(server_id: ServerId) -> Result<Authorizers, String> {
 /// If the catalog's server information cannot be read, a configured service
 /// cannot be reached, or the router not built.
 pub async fn api(catalog: CatalogState, secrets: SecretsState, serving: Serving) -> Result<Api, String> {
-    let server_id = Store::get_server_info(catalog.clone()).await.map_err(|e| e.to_string())?.server_id();
-    match authorizer(server_id).await? {
+    match authorizer(&catalog).await? {
         Authorizers::AllowAll(authorizer) => with_authorizer(catalog, secrets, serving, authorizer).await,
         Authorizers::OpenFga(authorizer) => with_authorizer(catalog, secrets, serving, *authorizer).await,
     }

@@ -5,12 +5,9 @@
 //! On a server with no HTTP worker, the postmaster starts and restarts the task
 //! worker, which then materializes the schedules itself.
 
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 use lakekeeper::{
@@ -31,7 +28,7 @@ use lakekeeper::{
 use lakekeeper_storage_postgres::{CatalogState, SecretsState};
 use pgrx::{
     PgAtomic,
-    bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, BgWorkerStartTime, SignalWakeFlags},
+    bgworkers::{BackgroundWorker, SignalWakeFlags},
     pg_guard, pg_sys,
 };
 
@@ -42,18 +39,6 @@ use crate::{
     worker,
 };
 
-/// The settings that give the numbers of workers of the built-in queues.
-const SOFT_DELETION_WORKERS: &str = "TASK_SOFT_DELETION_WORKERS";
-const PURGE_WORKERS: &str = "TASK_TABULAR_PURGE_WORKERS";
-const LOG_CLEANUP_WORKERS: &str = "TASK_LOG_CLEANUP_WORKERS";
-
-/// The prefixes of Lakekeeper's settings, the one that takes precedence first.
-const PREFIXES: [&str; 2] = ["LAKEKEEPER__", "ICEBERG_REST__"];
-
-/// How long a task worker that the postmaster starts waits after it stopped
-/// before it is restarted.
-const RESTART: Duration = Duration::from_secs(5);
-
 /// Whether a task worker runs.
 // SAFETY: no other shared memory is named so.
 pub static RUNNING: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper task worker") };
@@ -61,29 +46,7 @@ pub static RUNNING: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeepe
 /// Registers a task worker that the postmaster starts and restarts, for a server
 /// with no HTTP worker to start one.
 pub fn register() {
-    builder(false).load();
-}
-
-/// A task worker: one that the postmaster starts and restarts, or one started on
-/// demand, which exits once idle.
-fn builder(on_demand: bool) -> BackgroundWorkerBuilder {
-    BackgroundWorkerBuilder::new("pg_lakekeeper task worker")
-        .set_type("pg_lakekeeper task worker")
-        .set_library("pg_lakekeeper")
-        .set_function("pglakekeeper_task_main")
-        .enable_spi_access()
-        .set_start_time(BgWorkerStartTime::RecoveryFinished)
-        .set_restart_time((!on_demand).then_some(RESTART))
-        .set_argument(Some(pg_sys::Datum::from(usize::from(on_demand))))
-}
-
-/// Whether the operator gave the queue of `setting` no workers, read as Lakekeeper
-/// reads it.
-fn given_none(setting: &str) -> bool {
-    PREFIXES
-        .iter()
-        .find_map(|prefix| std::env::var(format!("{prefix}{setting}")).ok())
-        .is_some_and(|workers| workers.trim().parse::<u64>() == Ok(0))
+    crate::background_worker("task", false).load();
 }
 
 #[pg_guard]
@@ -100,15 +63,6 @@ pub extern "C-unwind" fn pglakekeeper_task_main(arg: pg_sys::Datum) {
     }
     // SAFETY: registers a callback that runs when this process exits.
     unsafe { pg_sys::on_shmem_exit(Some(stopped), pg_sys::Datum::from(0)) };
-    // Lakekeeper reads its configuration once per process, after this: one worker
-    // for each queue the operator gave workers, since the process runs one task at
-    // a time.
-    for setting in [SOFT_DELETION_WORKERS, PURGE_WORKERS, LOG_CLEANUP_WORKERS] {
-        if !given_none(setting) {
-            // SAFETY: the worker has started no other thread yet.
-            unsafe { std::env::set_var(format!("{}{setting}", PREFIXES[0]), "1") };
-        }
-    }
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP | SignalWakeFlags::SIGTERM);
     let (database, role) = (crate::setting(&crate::DATABASE), crate::setting(&crate::WORKER_ROLE));
     BackgroundWorker::connect_worker_to_spi(database.as_deref(), role.as_deref());
@@ -154,19 +108,15 @@ async fn run(on_demand: bool, stop: CancellationToken) -> Result<(), String> {
         stop.cancelled().await;
         return Ok(());
     }
-    let server_id = <Store as lakekeeper::service::CatalogStore>::get_server_info(catalog.clone())
-        .await
-        .map_err(|e| e.to_string())?
-        .server_id();
-    match catalog::authorizer(server_id).await? {
+    match catalog::authorizer(&catalog).await? {
         Authorizers::AllowAll(authorizer) => run_queues(catalog, secrets, authorizer, on_demand, stop).await,
         Authorizers::OpenFga(authorizer) => run_queues(catalog, secrets, *authorizer, on_demand, stop).await,
     }
     Ok(())
 }
 
-/// Runs the queues upstream registers, with one worker for each queue the
-/// operator gave workers, one task at a time, until `stop` is cancelled. A task
+/// Runs the queues upstream registers, with the workers Lakekeeper's configuration
+/// gives each, one task at a time, until `stop` is cancelled. A task
 /// worker started on demand cancels `stop` once it ran no task for
 /// `pg_lakekeeper.worker_idle_exit`; one that the postmaster starts materializes
 /// the task schedules in turn with its tasks.
@@ -211,7 +161,7 @@ pub async fn start_when_due(stop: CancellationToken) {
         });
         match pass.await.map_err(|e| e.to_string()).and_then(|due| due) {
             Ok(true) => {
-                if builder(true).load_dynamic().is_err() {
+                if crate::background_worker("task", true).load_dynamic().is_err() {
                     lakekeeper::tracing::warn!("cannot start the task worker: every max_worker_processes slot is in use");
                 }
             }
@@ -248,15 +198,15 @@ async fn materialize(catalog: &CatalogState) {
 /// Whether a queue the task worker would run has a task due, or one whose
 /// heartbeat expired.
 async fn due(catalog: &CatalogState) -> Result<bool, String> {
-    Ok(queue_due::<SoftDeletionQueueConfig>(catalog, SOFT_DELETION_WORKERS).await?
-        || queue_due::<PurgeQueueConfig>(catalog, PURGE_WORKERS).await?
-        || queue_due::<TaskLogCleanupConfig>(catalog, LOG_CLEANUP_WORKERS).await?)
+    Ok(queue_due::<SoftDeletionQueueConfig>(catalog, CONFIG.task_soft_deletion_workers).await?
+        || queue_due::<PurgeQueueConfig>(catalog, CONFIG.task_tabular_purge_workers).await?
+        || queue_due::<TaskLogCleanupConfig>(catalog, CONFIG.task_log_cleanup_workers).await?)
 }
 
-/// Whether the queue of `Q`, unless the operator gave it no workers through
+/// Whether the queue of `Q`, unless Lakekeeper's configuration gives it no
 /// `workers`, has a task due, or one whose heartbeat expired.
-async fn queue_due<Q: TaskConfig>(catalog: &CatalogState, workers: &str) -> Result<bool, String> {
-    if given_none(workers) {
+async fn queue_due<Q: TaskConfig>(catalog: &CatalogState, workers: usize) -> Result<bool, String> {
+    if workers == 0 {
         return Ok(false);
     }
     let legacy_queue_names = Q::legacy_queue_names();

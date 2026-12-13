@@ -206,12 +206,13 @@ Lakekeeper stores. Some settings work differently inside PostgreSQL:
 | `pg_lakekeeper.worker_idle_exit` | `1min` | how long an HTTP worker beyond the first, or a task worker that an HTTP worker started, runs idle before it exits |
 
 All six take effect at server start. Each running HTTP worker and the task worker
-take one of the server's `max_worker_processes` slots. An idle server runs only the
-first HTTP worker; a busy one runs up to `pg_lakekeeper.http_workers` HTTP workers
-and the task worker, by default five of the eight slots that PostgreSQL provides,
-which leaves little room for parallel query and the workers of other extensions, so
-raise `max_worker_processes` to suit. A worker that finds no free slot is not
-started, and the running workers serve on.
+take one of the server's `max_worker_processes` slots. A server that receives no
+request runs only the first HTTP worker; a busy one runs up to
+`pg_lakekeeper.http_workers` HTTP workers and the task worker, by default five of
+the eight slots that PostgreSQL provides, which leaves little room for parallel
+query and the workers of other extensions, so raise `max_worker_processes` to
+suit. A worker that finds no free slot is not started, and the running workers
+serve on.
 
 ### Background tasks
 
@@ -222,8 +223,8 @@ creates the cleanup tasks from Lakekeeper's task schedules, and starts the task
 worker when a task is due; the task worker exits once it ran no task for
 `pg_lakekeeper.worker_idle_exit`. With `pg_lakekeeper.http_workers` at `0`, the task
 worker runs while the server runs and creates the scheduled tasks itself. A
-`LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off, and any other
-number gives the queue one worker. No task runs while
+`LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off; with any other
+number, the queue's tasks still run one at a time. No task runs while
 `LAKEKEEPER__MAINTENANCE_MODE` makes Lakekeeper read-only. The maintenance-mode
 switch of the management API covers only the process that answers it, as in
 Lakekeeper: here, one HTTP worker.
@@ -254,10 +255,14 @@ connect as they would to a standalone Lakekeeper. The server binds the address
 when it starts and the workers share it; each worker answers one request at a
 time, and accepts a connection only while it answers none. The server starts one
 HTTP worker. A worker that starts a request while every running worker is busy
-starts another, up to `pg_lakekeeper.http_workers`, and a worker beyond the first
-exits once it answered no request for `pg_lakekeeper.worker_idle_exit`. If the
-address cannot be bound, for example because another server uses it, the server
-logs a warning and starts no HTTP worker.
+starts another, up to `pg_lakekeeper.http_workers`, so each request, a health
+check included, leaves one worker idle for the next until the limit is reached. A
+worker beyond the first exits once it answered no request for
+`pg_lakekeeper.worker_idle_exit`. The response to an HTTP/1 request ends its
+connection, so that the client's next request goes to an idle worker; the requests
+of one HTTP/2 connection are all answered by the worker that accepted it, one at a
+time. If the address cannot be bound, for example because another server uses it,
+the server logs a warning and starts no HTTP worker.
 
 A `GET` or `HEAD` request may name a snapshot exported with `pg_export_snapshot()`
 in the `Pg-Lakekeeper-Snapshot` header. The request is then answered at that

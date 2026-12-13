@@ -20,9 +20,13 @@ mod tasks;
 mod unit;
 mod worker;
 
-use std::ffi::CString;
+use std::{ffi::CString, time::Duration};
 
-use pgrx::{GucContext, GucFlags, GucRegistry, GucSetting, pg_guard, pg_sys};
+use pgrx::{
+    GucContext, GucFlags, GucRegistry, GucSetting,
+    bgworkers::{BackgroundWorkerBuilder, BgWorkerStartTime},
+    pg_guard, pg_sys,
+};
 
 pgrx::pg_module_magic!();
 
@@ -116,10 +120,11 @@ pub extern "C-unwind" fn _PG_init() {
     );
     use crate::{
         tasks::RUNNING as TASK_WORKER_RUNNING,
-        worker::{BUSY as HTTP_WORKERS_BUSY, RUNNING as HTTP_WORKERS_RUNNING},
+        worker::{ASKED as HTTP_WORKER_ASKED, BUSY as HTTP_WORKERS_BUSY, RUNNING as HTTP_WORKERS_RUNNING},
     };
     pgrx::pg_shmem_init!(HTTP_WORKERS_RUNNING);
     pgrx::pg_shmem_init!(HTTP_WORKERS_BUSY);
+    pgrx::pg_shmem_init!(HTTP_WORKER_ASKED);
     pgrx::pg_shmem_init!(TASK_WORKER_RUNNING);
     // With no HTTP worker to start the task worker, the postmaster starts it.
     if !worker::register(HTTP_WORKERS.get()) && TASK_WORKERS.get() {
@@ -128,8 +133,27 @@ pub extern "C-unwind" fn _PG_init() {
 }
 
 /// `pg_lakekeeper.worker_idle_exit`.
-fn worker_idle_exit() -> std::time::Duration {
-    std::time::Duration::from_secs(WORKER_IDLE_EXIT.get().unsigned_abs().into())
+fn worker_idle_exit() -> Duration {
+    Duration::from_secs(WORKER_IDLE_EXIT.get().unsigned_abs().into())
+}
+
+/// How long a worker that the postmaster starts waits after it stopped before it
+/// is restarted.
+const RESTART: Duration = Duration::from_secs(5);
+
+/// A background worker of `kind`, whose process runs `pglakekeeper_<kind>_main`:
+/// one that the postmaster starts and restarts, or one started on demand, whose
+/// argument is then 1.
+fn background_worker(kind: &str, on_demand: bool) -> BackgroundWorkerBuilder {
+    let name = format!("pg_lakekeeper {kind} worker");
+    BackgroundWorkerBuilder::new(&name)
+        .set_type(&name)
+        .set_library("pg_lakekeeper")
+        .set_function(&format!("pglakekeeper_{kind}_main"))
+        .enable_spi_access()
+        .set_start_time(BgWorkerStartTime::RecoveryFinished)
+        .set_restart_time((!on_demand).then_some(RESTART))
+        .set_argument(Some(pg_sys::Datum::from(usize::from(on_demand))))
 }
 
 fn setting(value: &GucSetting<Option<CString>>) -> Option<String> {
