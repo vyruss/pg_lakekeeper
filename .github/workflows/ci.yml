@@ -32,6 +32,8 @@ jobs:
         pg: ['18', '17', '16', '15']
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - run: ci/test.sh ${{ matrix.pg }}
 
   named-schema:
@@ -40,6 +42,8 @@ jobs:
       LAKEKEEPER_SCHEMA: LakeKeeper
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - run: ci/test.sh 18
 
   restore:
@@ -52,7 +56,30 @@ jobs:
       LAKEKEEPER_SCHEMA: ${{ matrix.schema }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: true
       - run: ci/restore-test.sh 18
+
+  native:
+    name: native (PG${{ matrix.pg }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: ['18', '17', '16', '15']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: ci/native-test.sh ${{ matrix.pg }}
+
+  upstream-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+      - run: ci/upstream-test.sh 18
 
   canary:
     if: github.event_name == 'schedule'
@@ -63,7 +90,7 @@ jobs:
 
   ci-pass:
     if: always()
-    needs: [lint, parity, test, named-schema, restore]
+    needs: [lint, parity, test, named-schema, restore, native, upstream-tests]
     runs-on: ubuntu-latest
     steps:
       # Passes only when every job it needs succeeded.

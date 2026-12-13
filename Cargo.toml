@@ -1,0 +1,40 @@
+[package]
+name = "pg_lakekeeper"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+default = ["pg18"]
+pg15 = ["pgrx/pg15"]
+pg16 = ["pgrx/pg16"]
+pg17 = ["pgrx/pg17"]
+pg18 = ["pgrx/pg18"]
+# Lakekeeper's own database tests, compiled in and run by test/upstream/run.sh.
+upstream-tests = ["lakekeeper/test-utils", "lakekeeper/router", "lakekeeper-storage-postgres/test-utils"]
+
+[dependencies]
+lakekeeper = { path = "upstream/crates/lakekeeper" }
+lakekeeper-storage-postgres = { path = "upstream/crates/lakekeeper-storage-postgres" }
+libc = "0.2"
+pgdb = { package = "lakekeeper-db", path = "upstream/crates/lakekeeper-db" }
+pgrx = "=0.19.5"
+serde_json = "1.0"
+tokio = { version = "1.41", features = ["net", "rt", "sync", "time"] }
+tracing-subscriber = { version = "0.3.18", features = ["env-filter", "fmt"] }
+
+# Upstream's own patch, so that this build resolves its dependencies as upstream does.
+[patch.crates-io]
+sqlx = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeeper.2" }
+sqlx-core = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeeper.2" }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)', 'cfg(lakekeeper_spi_test)', 'cfg(pgrx_embed)'] }
+
+[workspace]
+exclude = ["upstream"]

@@ -17,4 +17,10 @@ LAKEKEEPER_SCHEMA=LakeKeeper ci/test.sh 18
 ci/restore-test.sh 18
 LAKEKEEPER_SCHEMA=lakekeeper ci/restore-test.sh 18
 
+for pg in 18 17 16 15; do
+    ci/native-test.sh "$pg"
+done
+
+ci/upstream-test.sh 18
+
 echo 'all checks passed'

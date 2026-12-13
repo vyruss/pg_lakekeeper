@@ -1,6 +1,13 @@
 ARG PG_MAJOR=18
+ARG RUST_VERSION=1.98.1
+FROM rust:${RUST_VERSION}-slim-trixie AS rust
+
+ARG PG_MAJOR
 FROM postgres:${PG_MAJOR}
 ARG PG_MAJOR
 RUN apt-get update \
- && apt-get install -y --no-install-recommends make "postgresql-server-dev-${PG_MAJOR}" \
+ && apt-get install -y --no-install-recommends ca-certificates curl make gcc libc6-dev libclang-dev libicu-dev libssl-dev pkg-config "postgresql-server-dev-${PG_MAJOR}" \
  && rm -rf /var/lib/apt/lists/*
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH

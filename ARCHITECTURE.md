@@ -1,10 +1,20 @@
 # Architecture
 
-`pg_lakekeeper` is a PostgreSQL extension that adds read-only SQL access to the
-catalog state of a [Lakekeeper](https://github.com/lakekeeper/lakekeeper) Iceberg
-REST Catalog. It installs into the database Lakekeeper already writes to and reads
-that database's tables directly. Nothing in it writes, and nothing in it talks to
-the network.
+`pg_lakekeeper` is a PostgreSQL extension that runs the
+[Lakekeeper](https://github.com/lakekeeper/lakekeeper) Iceberg REST Catalog inside
+PostgreSQL. It has two parts:
+
+- SQL objects that give read-only access to the catalog state by reading
+  Lakekeeper's tables directly. They install into any database that holds those
+  tables, including one a standalone Lakekeeper writes to, and come as a single
+  script where an extension cannot be installed.
+- A shared library built from Lakekeeper's own Rust code. It serves Lakekeeper's
+  REST API from background workers and answers a REST request inside the calling
+  SQL transaction. Lakekeeper's statements run through SPI in the backend that
+  serves the request.
+
+The sections up to [Version pinning](#version-pinning) describe the SQL objects.
+[The native part](#the-native-part) describes the library.
 
 ## Objects
 
@@ -201,6 +211,11 @@ Lakekeeper's tables. Installation grants `USAGE` on the extension schema and
 could already read and nothing else. Those grants cover every relation in the
 schema, so installation refuses a schema that already holds other objects.
 
+`request()` and `migrate()` are revoked from `PUBLIC`. They run as the calling
+role, which needs the privileges Lakekeeper's statements need on its tables, and
+`migrate()` creates those tables. The HTTP workers run as
+`pg_lakekeeper.worker_role`.
+
 ## Version pinning
 
 The extension reads Lakekeeper's tables by name, so it is written against one
@@ -214,14 +229,182 @@ and the installation proceeds.
 `tools/repin.sh` regenerates `sql/005_pin.sql` by running the pinned upstream
 image's migrations against an empty database and reading the result.
 
+## The native part
+
+### Lakekeeper without sqlx
+
+Lakekeeper's PostgreSQL backend, the `lakekeeper-storage-postgres` crate, reaches
+the database only through the `lakekeeper-db` crate, which it imports under the
+name `pgdb`. By default `pgdb` re-exports sqlx. Built with `--cfg lakekeeper_spi`,
+it provides the same names over an `Engine` trait that the embedding program
+installs, and sqlx is not compiled. Its query macros read the descriptors sqlx
+keeps under `.sqlx/` and produce the types sqlx's macros produce, so the backend's
+code compiles unchanged in both builds. Values cross the trait in PostgreSQL's
+binary format, the format sqlx sends, so no setting such as `DateStyle` changes a
+value on the way.
+
+The `upstream` submodule tracks a Lakekeeper branch that adds `lakekeeper-db` and
+the flag. `.cargo/config.toml` sets the flag, and `src/lib.rs` refuses to compile
+without it.
+
+### The engine
+
+`src/engine.rs` implements the `Engine` trait over SPI. A statement is prepared
+with `SPI_prepare` on first use and kept, up to 100 plans per backend, the number
+sqlx keeps per connection. Parameters go through each type's receive function and
+results through its send function. A statement that raises an error is caught
+with its full error data: SQLSTATE, message, detail, hint, and the schema, table,
+column and constraint it names, which Lakekeeper's error handling reads.
+
+Lakekeeper's code opens logical transactions and savepoints, and the engine maps
+them onto the backend's transaction in one of two modes.
+
+**Joined**, for a request inside the caller's transaction. The engine never
+begins, commits or rolls back the backend's transaction. A logical commit records
+that the logical transaction ended, and the caller's commit makes the work
+durable. A failed statement ends the call: the engine makes no further PostgreSQL
+call, and the call re-raises the statement's error, which aborts the caller's
+transaction as the statement would have had the caller run it. A logical
+transaction that rolls back after writing also fails the call, because its writes
+belong to the caller's transaction and cannot be undone apart from it.
+
+**Owned**, for the background workers. The engine starts and ends the backend's
+transactions. A statement outside any logical transaction runs in a transaction of
+its own, a savepoint is a subtransaction, and the backend's transaction commits
+when no open logical transaction has run a statement; one that has run none holds
+nothing in the backend, as a client's `BEGIN` holds nothing before its first
+query. Lakekeeper's code can hold logical transactions open at the same time, and
+they share the one backend transaction, so at most one of them may write, and a
+statement outside them may only read while they are open. A second writer gets
+SQLSTATE `25001`. A failed statement rolls back the innermost savepoint it ran
+in, or the backend's transaction; the commit of a logical transaction whose own
+statement failed is then a rollback, as PostgreSQL's `COMMIT` of a failed
+transaction block is. When the backend's transaction rolls back after a logical
+transaction that wrote has committed into it, the unit of work fails with
+SQLSTATE `40003` rather than report that work as done.
+
+A statement of a read-only logical transaction runs with the backend's
+transaction read-only, so PostgreSQL refuses a write in it with its own error.
+Each statement is bound by `statement_timeout`, as a client's statement is.
+
+A statement counts as a write when it uses its command ID and has inserted,
+updated, deleted or locked a row: a statement that touches no row, such as a
+`DELETE` that matches nothing, assigns no transaction ID and reports no rows, and
+does not count.
+
+### A request inside a transaction
+
+`request(method, path, body, headers, latest)` builds an HTTP request, passes it
+to Lakekeeper's router in the calling backend, and returns the response as a
+`response` row: status, headers and the JSON body. Its statements run in joined
+mode inside the calling transaction.
+
+- The call runs at a new GUC nest level that sets the settings sqlx sets on
+  Lakekeeper's connections (`client_encoding`, `DateStyle`, `TimeZone` and
+  `extra_float_digits`), `IntervalStyle`, a `search_path` that starts with the
+  schema of Lakekeeper's tables, and `client_min_messages = warning`, so that a
+  notice from Lakekeeper's statements does not reach the caller. It rolls them
+  back before it returns, so the caller's settings are unchanged.
+- A `GET` or `HEAD` request that does not set `latest` reads at the snapshot of
+  the calling statement, in read-only mode, and needs no transaction ID. Every
+  other statement Lakekeeper's code runs, and every statement of a call that sets
+  `latest`, runs at the latest committed state, so a write under
+  `REPEATABLE READ` sees what it conflicts with. The statements of Lakekeeper's
+  triggers, and of a migration script, take the transaction's snapshot as SPI
+  gives it: under `REPEATABLE READ`, the caller's transaction snapshot.
+- A lookup that finds nothing returns its 404 response, and the transaction
+  continues.
+- The constraint triggers Lakekeeper defines on its tables fire before the call
+  returns, under the call's settings, rather than at the caller's commit. The
+  internal triggers of a deferrable foreign key that the caller's tables hold into
+  the catalog still fire at the caller's commit.
+- The function can be called from a thread other than the backend's main thread,
+  provided no other thread runs PostgreSQL code in that backend meanwhile
+  (`#[pg_guard(unsafe_entry_thread)]`).
+- The call checks for a cancel request and a statement timeout every 100 ms
+  while it waits, for example on the object store.
+
+Each call runs a single-threaded tokio runtime on the calling thread, so every
+statement reaches PostgreSQL from the thread that called in. A thread the runtime
+starts for blocking work, such as name resolution, blocks every signal, because
+PostgreSQL's signal handlers expect to run on the backend's own thread.
+
+`migrate(force_idempotent_hooks)` applies Lakekeeper's migrations and runs its
+post-migration hooks in the same way. Lakekeeper applies its pending migrations in
+one transaction, so the migration commits or rolls back with the caller's
+transaction. When the schema of Lakekeeper's tables does not exist, `migrate()`
+creates it first.
+
+### The HTTP workers
+
+With the library in `shared_preload_libraries`, the postmaster binds
+`pg_lakekeeper.listen_address` once at start, and starts
+`pg_lakekeeper.http_workers` background workers, connected to
+`pg_lakekeeper.database` as `pg_lakekeeper.worker_role`, which accept connections
+on that one socket. An address that cannot be bound, for example because another
+server already serves it, is logged, and no worker starts. Each worker waits until
+the extension is installed and Lakekeeper's migrations are complete, then serves
+Lakekeeper's router with Lakekeeper's own HTTP server loop. Each worker answers one
+request at a time in owned mode and runs Lakekeeper's health checks between
+requests. A request that is dropped before it finishes, because its client went
+away, has its transaction rolled back. After each request the worker reports its
+table statistics, as a backend does when it goes idle, so that autovacuum sees its
+writes; a cancel request that arrives between requests is ignored, as a backend
+ignores one that arrives while it waits for a command.
+
+A `GET` or `HEAD` request with the `Pg-Lakekeeper-Snapshot` header is answered at
+the snapshot it names, an identifier returned by `pg_export_snapshot()`: each
+transaction the request starts is `REPEATABLE READ` and imports that snapshot. The
+exporting transaction must still be open. The header on any other method, or a
+snapshot that cannot be imported, gets a 400 response.
+
+A worker exits on SIGTERM, and is restarted after 5 seconds unless the server is
+shutting down, as it is after an error. It exits when the postmaster exits, and
+rereads the configuration files on SIGHUP. `pg_cancel_backend()` cancels the
+statement a worker is running.
+
+### Configuration
+
+When the library is preloaded, `_PG_init` sets the environment variables that
+turn off every Lakekeeper cache and the recording of cache changes, before
+anything reads Lakekeeper's configuration. Each backend would hold its own cache,
+and Lakekeeper evicts a changed entry only in the process that changed it.
+`request()` and `migrate()` refuse to run when the library was not preloaded,
+because the caches would then be on.
+
+The rest of Lakekeeper's configuration comes from the server process's
+environment, the `LAKEKEEPER__*` variables a standalone Lakekeeper reads, such as
+`LAKEKEEPER__PG_ENCRYPTION_KEY` and the OpenID Connect settings. The settings of
+Lakekeeper's database connections have no effect, and `LAKEKEEPER__PG_SCHEMA`, which
+Lakekeeper's migrations and migration check read, must be unset or name the bound
+schema. The authorizer is Lakekeeper's allow-all authorizer: building the router
+fails when `LAKEKEEPER__AUTHZ_BACKEND` names another. Authentication is what
+Lakekeeper's configuration selects.
+
+The extension runs Lakekeeper's router and health checks, and none of its other
+services: the task queues (purge, soft-deletion expiration, task-log cleanup), the
+task schedule materializer, event publishing, audit records and endpoint
+statistics.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `pg_lakekeeper.database` | `postgres` | the database the HTTP workers serve the catalog of |
+| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
+| `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
+| `pg_lakekeeper.worker_role` | empty | the role the HTTP workers connect as; empty for the bootstrap superuser |
+
+The four settings take effect at server start.
+
 ## Test architecture
 
 ```
 tools/fixture/    docker-compose.yaml  upstream.env  populate.sh  generate.sh
 test/fixture/     schema.sql  data.sql  api/*.json  UPSTREAM
 test/             sql/  expected/  helper/pgl_test.sql
+test/upstream/    run.sh  run-one.sh  skip.txt
 ci/               lint.sh  test.sh  inside.sh  load-db.sh
                   restore-test.sh  restore-inside.sh  canary.sh  check-parity.sh  all.sh
+                  native-test.sh  native-inside.sh  upstream-test.sh  upstream-inside.sh
 ```
 
 `tools/fixture/generate.sh` brings up the pinned upstream image against PostgreSQL
@@ -246,7 +429,7 @@ The fixture is dumped on the oldest supported major so it loads on all of them,
 and committed, so the suite needs only PostgreSQL and the repository.
 
 `ci/test.sh <major>` builds a container image from `postgres:<major>` plus the
-server development package, starts it, and runs `ci/inside.sh` there, so a local
+server development package and a Rust toolchain, starts it, and runs `ci/inside.sh` there, so a local
 run and a CI run execute the same steps. `ci/load-db.sh` builds the test database:
 fixture, extension, helpers, and the captured REST responses in `pgl_test.api`.
 Setting `LAKEKEEPER_SCHEMA` moves the fixture out of `public` first, which
@@ -292,6 +475,28 @@ upstream change shows up as a diff that names it.
 `ci/restore-test.sh` dumps a database holding Lakekeeper's schema, this extension
 and the test helpers, restores it into an empty database with
 `pg_restore --exit-on-error`, and runs the suite against the restored copy.
+
+`ci/native-test.sh <major>` builds the library in a server container, restarts
+the server with the library preloaded, and runs `ci/native-inside.sh` there, with
+MinIO on the same network. It covers the migration in a rolled-back and in a
+committed transaction, the HTTP workers, a request that leaves the caller's
+settings unchanged, catalog writes that commit and roll back with the caller, a
+404 response that leaves the transaction usable, a failed statement's SQLSTATE
+reaching the caller, and reads at an exported snapshot, over HTTP and inside the
+exporting transaction.
+
+`ci/upstream-test.sh <major>` runs Lakekeeper's own database tests against the
+engine. `make upstream-tests` builds the library with the `upstream-tests` feature
+and with `tools/rustc-test-cfg.sh` as the compiler wrapper, which compiles
+`lakekeeper-storage-postgres` with `cfg(test)`, so its tests are part of the
+library, and in one codegen unit, so that the linker keeps every test.
+`--cfg lakekeeper_spi_test` adds the crates those tests use. Each test declared
+with `#[pgdb::test]` registers itself, and `test/upstream/run.sh` runs each in a
+database of its own, cloned from a template with Lakekeeper's migrations applied
+or from an empty one, in a background worker in owned mode.
+`test/upstream/skip.txt` lists the tests the engine cannot run, each with the
+reason. They still run, and one that passes is reported so that it leaves the
+list.
 
 `ci/canary.sh` resolves upstream main's head commit, runs that build's migrations,
 and compares the migration digest against the pin. `ci/check-parity.sh` requires

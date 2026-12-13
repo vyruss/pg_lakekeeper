@@ -5,7 +5,7 @@
 set -eu
 
 export PGUSER=postgres
-cp -r /src /work
+cp -a /src /work
 cd /work
 
 make

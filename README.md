@@ -3,10 +3,14 @@
 **Run the Lakekeeper Iceberg REST Catalog natively inside PostgreSQL.**
 
 > [!NOTE]
-> **Status: Phase 1 is implemented and unreleased.** The read-only SQL interface
-> below works and is tested against a live Lakekeeper catalog. There is no tagged
-> release yet, so column names and function signatures can still change. Phases 2
-> and 3 are proposals.
+> **Status: Phases 1 and 2 are implemented and unreleased.** The read-only SQL
+> interface below works and is tested against a live Lakekeeper catalog. Phase 2
+> runs Lakekeeper itself inside PostgreSQL: its REST API from background workers,
+> and a SQL function that answers a catalog request inside the caller's
+> transaction. Phase 2 builds Lakekeeper from a branch that adds the build flag it
+> needs, which is not yet part of an upstream release. There is no tagged release
+> yet, so column names and function signatures can still change. Phase 3 is a
+> proposal.
 > If you want to shape them, now is the time: see [Getting involved](#getting-involved).
 
 ---
@@ -55,15 +59,21 @@ service to deploy, monitor, or upgrade.
 
 ## Install
 
-Phase 1 is pure SQL. It is built and tested against the Lakekeeper 0.14.0
-release, and `SELECT * FROM pglakekeeper.info` reports the exact upstream commit.
-It needs PostgreSQL 15 or newer, because every view is a
-`security_invoker` view, and is tested on 15, 16, 17 and 18. Build it and install
-it into the PostgreSQL instance that hosts Lakekeeper's database (the
-`make install` step writes into PostgreSQL's extension directory and needs
-permission to do so):
+The extension is built and tested against the Lakekeeper 0.15.3 release, and
+`SELECT * FROM pglakekeeper.info` reports the exact upstream commit. It needs
+PostgreSQL 15 or newer, because every view is a `security_invoker` view, and is
+tested on 15, 16, 17 and 18.
+
+`make` builds the SQL script and the shared library. The library is Lakekeeper's
+own code, built with [pgrx](https://github.com/pgcentralfoundation/pgrx); the build
+needs Rust 1.96 or newer, the PostgreSQL server development headers, `libclang`,
+and the OpenSSL and ICU development headers. Lakekeeper's source is the `upstream`
+submodule. Build and install into the PostgreSQL instance that hosts Lakekeeper's
+database (the `make install` step writes into PostgreSQL's extension and library
+directories and needs permission to do so):
 
 ```sh
+git submodule update --init
 make
 make install
 psql -d lakekeeper -c 'CREATE EXTENSION pg_lakekeeper'
@@ -154,6 +164,111 @@ names the way the catalog does, ignoring case.
 Full description of the objects and how they are put together:
 [ARCHITECTURE.md](ARCHITECTURE.md).
 
+## Running the catalog inside PostgreSQL
+
+Phase 2 runs Lakekeeper in the database server. Load the library when the server
+starts, so that the HTTP workers start with it and Lakekeeper's settings are fixed
+before anything reads them:
+
+```
+shared_preload_libraries = 'pg_lakekeeper'
+pg_lakekeeper.database = 'lakekeeper'
+pg_lakekeeper.listen_address = '127.0.0.1:8181'
+```
+
+Lakekeeper's own configuration comes from the server's environment, through the
+`LAKEKEEPER__*` variables a standalone Lakekeeper reads. Set at least
+`LAKEKEEPER__PG_ENCRYPTION_KEY`, the key that encrypts the storage credentials
+Lakekeeper stores. Some settings work differently inside PostgreSQL:
+
+- The settings of Lakekeeper's database connections and pools have no effect.
+  `LAKEKEEPER__PG_SCHEMA` must be unset, or name the schema the extension is bound
+  to; a new installation chooses that schema with `pg_lakekeeper.lakekeeper_schema`
+  before `CREATE EXTENSION`.
+- Lakekeeper's caches are always off.
+- Every request is authorized by Lakekeeper's allow-all authorizer. The workers
+  refuse to start, and `request()` refuses to run, when `LAKEKEEPER__AUTHZ_BACKEND`
+  names another authorizer. Authentication is what Lakekeeper's configuration
+  selects.
+- Lakekeeper's task queues do not run: a table dropped with `purgeRequested` keeps
+  its files in the object store, a soft-deleted table is not expired, and the task
+  log is not cleaned up. The extension also publishes no events, writes no audit
+  records and records no endpoint statistics.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `pg_lakekeeper.database` | `postgres` | the database the HTTP workers serve the catalog of |
+| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
+| `pg_lakekeeper.http_workers` | `2` | how many HTTP workers serve; `0` starts none |
+| `pg_lakekeeper.worker_role` | empty | the role the HTTP workers connect as; empty for the bootstrap superuser |
+
+All four take effect at server start.
+
+### Migrating
+
+`pglakekeeper.migrate()` applies Lakekeeper's migrations to the schema the
+extension is bound to, creating the schema first if it does not exist. It runs
+inside the calling transaction:
+
+```sql
+CREATE EXTENSION pg_lakekeeper;
+SELECT pglakekeeper.migrate();
+```
+
+The HTTP workers wait until the extension is installed and the migrations are
+complete, then start serving.
+
+### The REST API
+
+The HTTP workers serve Lakekeeper's REST API, the Iceberg REST catalog and
+Lakekeeper's management API, at `pg_lakekeeper.listen_address`, so Iceberg clients
+connect as they would to a standalone Lakekeeper. The server binds the address
+when it starts and the workers share it; each worker answers one request at a
+time. If the address cannot be bound, for example because another server uses it,
+the server logs a warning and starts no HTTP worker.
+
+A `GET` or `HEAD` request may name a snapshot exported with `pg_export_snapshot()`
+in the `Pg-Lakekeeper-Snapshot` header. The request is then answered at that
+snapshot: it sees what was committed when the snapshot was exported, but not the
+exporting transaction's own uncommitted changes. The exporting transaction must
+still be open.
+
+```sh
+curl -H "Pg-Lakekeeper-Snapshot: 00000004-0000001A-1" \
+    http://127.0.0.1:8181/catalog/v1/<prefix>/namespaces
+```
+
+### Requests inside a transaction
+
+`pglakekeeper.request(method, path, body, headers, latest)` answers one REST
+request inside the calling transaction and returns its status, response headers
+and JSON body. A catalog change it makes commits or rolls back with the caller's
+transaction, together with the caller's own writes:
+
+```sql
+BEGIN;
+INSERT INTO app.events (kind) VALUES ('namespace created');
+SELECT status, body
+FROM pglakekeeper.request('POST', '/catalog/v1/<prefix>/namespaces',
+                          '{"namespace": ["sales"]}');
+COMMIT;
+```
+
+- The caller's settings are unchanged after the call.
+- A `GET` or `HEAD` request reads at the snapshot of the calling statement, unless
+  `latest` is set; then it reads the latest committed state. The statements of a
+  request that writes run at the latest committed state. Under `REPEATABLE READ`,
+  the statements Lakekeeper's triggers run take the caller's transaction snapshot,
+  and can fail with a serialization error when another session changed the same
+  rows since.
+- A lookup that finds nothing returns its 404 response, and the transaction
+  continues.
+- A statement that fails aborts the calling transaction with that statement's
+  error. For example, creating a namespace that already exists fails with
+  SQLSTATE `23505`, where the REST API answers 409.
+- `request()` and `migrate()` are not granted to `PUBLIC`. They run as the calling
+  role, which needs privileges on Lakekeeper's tables.
+
 ## Backup and restore
 
 Nothing extra. `pg_dump` and `pg_restore` of the Lakekeeper database carry the
@@ -185,34 +300,35 @@ all REST traffic; the extension adds read-only views and functions over Lakekeep
 existing schema, mirroring the catalog API's read endpoints: namespaces, tables, views,
 warehouses, roles, and permissions, all queryable with `SELECT`.
 
-- No Rust. No background worker. No network listener.
+- Pure SQL: no background worker and no network listener.
 - Installs on any Postgres that already hosts a Lakekeeper database, including managed
-  Postgres.
-- Write paths are out of scope: writes keep going through the standalone service until
-  Phase 2, and a pure-SQL write path could race the running service's own writes.
+  Postgres through the standalone script.
+- Write paths are out of scope: writes go through Lakekeeper, standalone or embedded,
+  and a pure-SQL write path could race Lakekeeper's own writes.
 - Defines the SQL interface Phase 2 builds on.
 
 This is a thin layer, and that is the point: it is small enough to finish and useful on
 its own.
 
-### Phase 2: Embedded Lakekeeper
+### Phase 2: Embedded Lakekeeper (implemented)
 
 Lakekeeper itself compiled into the extension with
-[pgrx](https://github.com/pgcentralfoundation/pgrx). Reads and writes become SQL
-functions, with Lakekeeper's persistence layer reaching the catalog tables through SPI
-instead of a network connection. SPI executes inside the calling transaction, so a
-catalog commit invoked as a SQL function shares the caller's transaction; this is where
-the transactional-commits benefit lands. The functions cover DDL (namespaces, tables)
-and commits, and each takes the same payload as its REST counterpart, so a client can
-switch one call-site at a time from REST to SQL. The commit logic itself is upstream's
-Rust, reused, not rewritten in SQL. The REST API is served from a background worker, so
-Spark, Trino, PyIceberg, and the rest of the Iceberg ecosystem connect exactly as they
-would to a standalone Lakekeeper.
+[pgrx](https://github.com/pgcentralfoundation/pgrx), with Lakekeeper's persistence
+layer reaching the catalog tables through SPI instead of a network connection. SPI
+executes inside the calling transaction, so a catalog request made through
+`request()` shares the caller's transaction; this is where the transactional-commits
+benefit lands. `request()` takes the same method, path and payload as the REST API,
+so a client can switch one call site at a time from REST to SQL. The request
+handling and the commit logic are upstream's Rust, reused, not rewritten in SQL. The
+REST API is served from background workers, so Spark, Trino, PyIceberg, and the rest
+of the Iceberg ecosystem connect exactly as they would to a standalone Lakekeeper.
 
-This is the phase where the separate service stops being necessary: a fully functional
-Lakekeeper running inside Postgres. Substantially harder than Phase 1, and carrying real
-operational risk (see the constraints below). Not started until Phase 1 is stable and
-there are enough hands to maintain it.
+This is the phase where the separate service becomes unnecessary for serving the
+catalog. Lakekeeper's task queues, which purge dropped tables' files and expire
+soft-deleted tables, do not run inside PostgreSQL yet. Upstream Lakekeeper builds
+its PostgreSQL backend without sqlx under a build flag, `--cfg lakekeeper_spi`, and
+the extension supplies the SPI engine that backend runs on; until upstream ships the
+flag, the `upstream` submodule tracks a branch that adds it.
 
 ### Phase 3: Beyond core Lakekeeper
 
@@ -239,8 +355,20 @@ Known problems, several unresolved. Outside expertise on any of them is welcome.
 self-managed.
 
 **Background worker containment.** A misbehaving background worker affects the whole
-cluster, not just the catalog. Panics, runtime stalls, and connection exhaustion inside
-the worker must be contained. This needs a serious design before any code is written.
+cluster, not just the catalog. Each HTTP worker is a background worker of its own. A
+panic in a request handler becomes a 500 response; a panic in a worker's main loop
+becomes a PostgreSQL error that ends the worker, which the postmaster restarts; a
+panic in a task a worker spawns, such as its health checks, ends only that task. In
+`request()`, a panic becomes a PostgreSQL error in the calling transaction. A crash,
+such as a segmentation fault, still restarts the whole cluster, as it would in any
+extension.
+
+**Task queues.** Lakekeeper runs background tasks from queues: purging a dropped
+table's files, expiring soft-deleted tables, and cleaning up the task log. The
+extension does not run them yet. Its engine runs every transaction of a worker in
+one backend, one writer at a time, while the queues run several tasks at once that
+can hold a write transaction while they wait on the object store; running them
+needs a worker that gives each task its turn.
 
 **Postgres is not an HTTP server.** Hosting a tokio runtime and an axum listener inside
 the postmaster's process tree is an unusual shape. Doable, and others have done similar
@@ -249,12 +377,13 @@ things, but it will surprise Postgres DBAs and needs careful documentation.
 **Lockstep with upstream.** The extension builds against Lakekeeper's persistence layer,
 which is not a stable public API, so we track upstream releases in lockstep. Two rules
 keep that cheap: the views are the stable interface, versioned with upstream's
-migrations, and embedded code plugs into upstream's extension points rather than editing
-its files, so upstream merges stay conflict-free.
+migrations, and the embedded build needs one upstream change: a build flag under which
+Lakekeeper's PostgreSQL backend runs on an engine the extension supplies. Upstream's own
+tests then run against that engine unchanged.
 
-**Toolchain.** Upstream Lakekeeper targets a recent Rust MSRV; `pgrx` has historically
-lagged on new toolchain support. Compatibility needs verifying before committing to the
-Phase 2 design.
+**Toolchain.** Upstream Lakekeeper targets a recent Rust MSRV, and `pgrx` has
+historically lagged on new toolchain support. Lakekeeper 0.15.3 and pgrx 0.19.5
+build together on Rust 1.98.1, the toolchain CI uses.
 
 **Version skew.** Extension version, upstream Lakekeeper version, and Postgres major
 version form a three-dimensional support matrix. We should decide early how narrow to
@@ -293,5 +422,5 @@ some organizations require a corporate CLA instead.
 - [Lakekeeper](https://github.com/lakekeeper/lakekeeper) — the Iceberg REST Catalog this
   extension embeds
 - [Apache Iceberg](https://iceberg.apache.org/) — the table format and REST specification
-- [pgrx](https://github.com/pgcentralfoundation/pgrx) — the Rust framework intended for
-  Phase 2
+- [pgrx](https://github.com/pgcentralfoundation/pgrx) — the Rust framework Phase 2 is
+  built with
