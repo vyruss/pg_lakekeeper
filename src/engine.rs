@@ -1,6 +1,6 @@
 //! Runs the catalog's statements in the calling backend, through SPI.
 //!
-//! Lakekeeper's PostgreSQL backend, built with `--cfg lakekeeper_spi`, hands every
+//! Lakekeeper's PostgreSQL backend, built over `sqlx-spi`, hands every
 //! statement to the engine installed here. Values cross in PostgreSQL's binary
 //! format and are turned into datums by each type's receive and send functions.
 //!
@@ -25,7 +25,7 @@ use std::{
     sync::{LazyLock, Mutex, MutexGuard},
 };
 
-use pgdb::{Column, DbError, Engine, Output, Param, TxId, postgres::PgSeverity};
+use sqlx::{Column, DbError, Engine, Output, Param, TxId, postgres::PgSeverity};
 use pgrx::{PgTryBuilder, pg_sys, pg_sys::panic::CaughtError};
 
 /// The engine every Lakekeeper statement of this process runs on.

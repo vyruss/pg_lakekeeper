@@ -1,6 +1,4 @@
-# `lakekeeper_spi` builds Lakekeeper's PostgreSQL backend over the engine this
-# extension installs, without sqlx. `tracing_unstable` and `tokio_unstable` are
-# the flags upstream builds with.
+# `tracing_unstable` and `tokio_unstable` are the flags upstream builds with.
 [build]
-rustflags = ["--cfg", "lakekeeper_spi", "--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]
-rustdocflags = ["--cfg", "lakekeeper_spi", "--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]
+rustflags = ["--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]
+rustdocflags = ["--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]

@@ -39,7 +39,7 @@ fn create_schema(schema: &str) {
 }
 
 async fn run(force_idempotent_hooks: bool) -> Result<(), String> {
-    let pool = pgdb::PgPool::new();
+    let pool = sqlx::PgPool::new();
     let applied_before = migrations::applied_versions(&pool).await.map_err(|e| format!("{e:#}"))?;
     let server_id = migrations::migrate_core_only(&pool).await.map_err(|e| format!("{e:#}"))?;
     if lakekeeper_authz_openfga::CONFIG.is_openfga_enabled() {

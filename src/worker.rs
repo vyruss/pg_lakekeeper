@@ -315,7 +315,7 @@ pub(crate) fn wait_for_catalog() -> Option<String> {
             let runtime = crate::runtime().unwrap_or_else(|e| pgrx::error!("cannot start the runtime: {e}"));
             let state = runtime
                 .block_on(unit(None, async {
-                    lakekeeper_storage_postgres::migrations::check_migration_status(&pgdb::PgPool::new()).await
+                    lakekeeper_storage_postgres::migrations::check_migration_status(&sqlx::PgPool::new()).await
                 }))
                 .map_err(|e| e.to_string())
                 .and_then(|state| state.map_err(|e| e.to_string()));
@@ -422,7 +422,7 @@ async fn check_health(checks: Vec<Arc<dyn HealthExt + Send + Sync>>, stop: Cance
         }
         // A run deletes one batch, so another follows while the last deleted any.
         loop {
-            let cleanup = lakekeeper_storage_postgres::cleanup_expired_idempotency_records(pgdb::PgPool::new());
+            let cleanup = lakekeeper_storage_postgres::cleanup_expired_idempotency_records(sqlx::PgPool::new());
             match unit(None, cleanup).await {
                 Ok(0) => break,
                 Ok(_) => {}

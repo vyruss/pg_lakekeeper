@@ -1,6 +1,6 @@
 //! Runs Lakekeeper's own database tests against the engine, in the test build of
 //! the extension (feature `upstream-tests`). The tests are those upstream
-//! declares with `#[pgdb::test]`, compiled into the PostgreSQL backend crate.
+//! declares with `#[sqlx::test]`, compiled into the PostgreSQL backend crate.
 //!
 //! `test_run(path)` runs one test in a background worker connected to the
 //! calling session's database, in the engine's owned mode, as upstream runs it
@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use pgdb::migrate::Migrate as _;
+use sqlx::migrate::Migrate as _;
 use pgrx::{
     bgworkers::{BackgroundWorker, BackgroundWorkerBuilder, SignalWakeFlags},
     pg_guard, pg_sys,
@@ -47,12 +47,12 @@ fn read(buffer: &[u8], len: u32) -> String {
 
 #[pgrx::pg_extern]
 fn test_list() -> pgrx::iter::TableIterator<'static, (pgrx::name!(path, String), pgrx::name!(migrations, String), pgrx::name!(ignored, bool))> {
-    let mut tests: Vec<_> = pgdb::testing::tests()
+    let mut tests: Vec<_> = sqlx::testing::tests()
         .map(|t| {
             let migrations = match t.migrations {
-                pgdb::testing::Migrations::Default => "default".to_owned(),
-                pgdb::testing::Migrations::None => "none".to_owned(),
-                pgdb::testing::Migrations::Path(path) => path.to_owned(),
+                sqlx::testing::Migrations::Default => "default".to_owned(),
+                sqlx::testing::Migrations::None => "none".to_owned(),
+                sqlx::testing::Migrations::Path(path) => path.to_owned(),
             };
             (t.path.to_owned(), migrations, t.ignored)
         })
@@ -130,11 +130,11 @@ fn run(path: &str) -> String {
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
         runtime.block_on(async {
-            let pool = pgdb::PgPool::new();
+            let pool = sqlx::PgPool::new();
             if path == TEMPLATE {
                 return migrate(&pool).await;
             }
-            let Some(test) = pgdb::testing::tests().find(|t| t.path == path) else {
+            let Some(test) = sqlx::testing::tests().find(|t| t.path == path) else {
                 return Err(format!("no test {path}"));
             };
             tokio::time::timeout(TIMEOUT, (test.run)(pool)).await.map_err(|_| format!("timed out after {TIMEOUT:?}"))
@@ -155,8 +155,8 @@ fn run(path: &str) -> String {
 
 /// Applies upstream's migrations as its tests' migrator does: each in a
 /// transaction of its own, recorded in `_sqlx_migrations`.
-async fn migrate(pool: &pgdb::PgPool) -> Result<(), String> {
-    let migrator = pgdb::migrate!("upstream/crates/lakekeeper-storage-postgres/migrations");
+async fn migrate(pool: &sqlx::PgPool) -> Result<(), String> {
+    let migrator = sqlx::migrate!("upstream/crates/lakekeeper-storage-postgres/migrations");
     let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
     conn.ensure_migrations_table("_sqlx_migrations").await.map_err(|e| e.to_string())?;
     for migration in migrator.iter().filter(|m| !m.migration_type.is_down_migration()) {

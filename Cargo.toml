@@ -16,7 +16,7 @@ pg16 = ["pgrx/pg16"]
 pg17 = ["pgrx/pg17"]
 pg18 = ["pgrx/pg18"]
 # Lakekeeper's own database tests, compiled in and run by test/upstream/run.sh.
-upstream-tests = ["lakekeeper/test-utils", "lakekeeper/router", "lakekeeper-storage-postgres/test-utils"]
+upstream-tests = ["lakekeeper/test-utils", "lakekeeper/router", "lakekeeper-storage-postgres/test-utils", "sqlx/upstream-tests"]
 
 [dependencies]
 lakekeeper = { path = "upstream/crates/lakekeeper" }
@@ -25,20 +25,20 @@ lakekeeper-events-kafka = { path = "upstream/crates/lakekeeper-events-kafka" }
 lakekeeper-events-nats = { path = "upstream/crates/lakekeeper-events-nats" }
 lakekeeper-storage-postgres = { path = "upstream/crates/lakekeeper-storage-postgres" }
 libc = "0.2"
-pgdb = { package = "lakekeeper-db", path = "upstream/crates/lakekeeper-db" }
 pgrx = "=0.19.5"
 serde_json = "1.0"
+sqlx = { path = "sqlx-spi" }
 tokio = { version = "1.41", features = ["macros", "net", "rt", "sync", "time"] }
 tracing-subscriber = { version = "0.3.18", features = ["env-filter", "fmt"] }
 
-# Upstream's own patch, so that this build resolves its dependencies as upstream does.
+# Lakekeeper's crates take sqlx from crates.io. This build gives them the SPI
+# replacement in sqlx-spi instead, so sqlx itself is not compiled.
 [patch.crates-io]
-sqlx = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeeper.2" }
-sqlx-core = { git = "https://github.com/lakekeeper/sqlx.git", tag = "v0.9.0-lakekeeper.2" }
+sqlx = { path = "sqlx-spi" }
 
 [lints.rust]
 # pgrx's `pg_shmem_init!` tests features for majors this crate does not build.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(lakekeeper_spi)', 'cfg(lakekeeper_spi_test)', 'cfg(pgrx_embed)', 'cfg(feature, values("pg13", "pg14", "pg19"))'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pgrx_embed)', 'cfg(feature, values("pg13", "pg14", "pg19"))'] }
 
 [workspace]
 exclude = ["upstream"]

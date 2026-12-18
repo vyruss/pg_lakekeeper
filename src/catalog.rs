@@ -110,7 +110,7 @@ pub fn settings(schema: &str) -> [(&'static str, String); 7] {
 
 /// The catalog and secrets state over the engine.
 pub fn state() -> (CatalogState, SecretsState) {
-    let pool = pgdb::PgPool::new();
+    let pool = sqlx::PgPool::new();
     (CatalogState::from_pools(pool.clone(), pool.clone()), SecretsState::from_pools(pool.clone(), pool))
 }
 

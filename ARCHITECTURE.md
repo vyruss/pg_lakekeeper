@@ -233,19 +233,21 @@ image's migrations against an empty database and reading the result.
 
 ### Lakekeeper without sqlx
 
-Lakekeeper's PostgreSQL backend, the `lakekeeper-storage-postgres` crate, reaches
-the database only through the `lakekeeper-db` crate, which it imports under the
-name `pgdb`. By default `pgdb` re-exports sqlx. Built with `--cfg lakekeeper_spi`,
-it provides the same names over an `Engine` trait that the embedding program
-installs, and sqlx is not compiled. Its query macros read the descriptors sqlx
-keeps under `.sqlx/` and produce the types sqlx's macros produce, so the backend's
-code compiles unchanged in both builds. Values cross the trait in PostgreSQL's
-binary format, the format sqlx sends, so no setting such as `DateStyle` changes a
-value on the way.
+Lakekeeper's crates take sqlx from crates.io. The `[patch.crates-io]` section of
+`Cargo.toml` puts `sqlx-spi` in its place: a crate named `sqlx` that implements the
+part of sqlx's API those crates use over an `Engine` trait the extension installs,
+so Lakekeeper's code compiles unchanged and sqlx is not compiled. Its query macros,
+in `sqlx-spi-macros`, read the descriptors sqlx keeps under `.sqlx/` and produce
+the types sqlx's macros produce. Values cross the trait in PostgreSQL's binary
+format, the format sqlx sends, so no setting such as `DateStyle` changes a value on
+the way. sqlx's connection and pool setup is there for code the extension never
+runs: its options keep no settings, and connecting fails, because the catalog runs
+in the calling session and opens no connections.
 
-The `upstream` submodule tracks a Lakekeeper branch that adds `lakekeeper-db` and
-the flag. `.cargo/config.toml` sets the flag, and `src/lib.rs` refuses to compile
-without it.
+The `upstream` submodule tracks a Lakekeeper branch that adds the hooks the
+extension calls: a switch that stops the idempotency check from starting cleanups
+of its own, a task runner that runs one task at a time and stops once idle, `serve`
+on any listener, and the period of the task schedule materializer.
 
 ### The engine
 
@@ -595,8 +597,10 @@ engine. `make upstream-tests` builds the library with the `upstream-tests` featu
 and with `tools/rustc-test-cfg.sh` as the compiler wrapper, which compiles
 `lakekeeper-storage-postgres` with `cfg(test)`, so its tests are part of the
 library, and in one codegen unit, so that the linker keeps every test.
-`--cfg lakekeeper_spi_test` adds the crates those tests use. Each test declared
-with `#[pgdb::test]` registers itself, and `test/upstream/run.sh` runs each in a
+The tests use crates the store does not depend on: `sqlx-spi` depends on them
+under its own `upstream-tests` feature, so cargo builds them before the store, and
+the wrapper hands the store's compile the paths cargo gave `sqlx-spi`. Each test
+declared with `#[sqlx::test]` registers itself, and `test/upstream/run.sh` runs each in a
 database of its own, cloned from a template with Lakekeeper's migrations applied
 or from an empty one, in a background worker in owned mode.
 `test/upstream/skip.txt` lists the tests the engine cannot run, each with the

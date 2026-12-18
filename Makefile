@@ -51,7 +51,7 @@ $(EXTENSION)--$(EXTVERSION).sql: $(SQL_SRC) $(SQL_NATIVE) $(SQL_END)
 	cat $^ > $@
 
 # Every file cargo reads, so that `make install` after `make` runs no build.
-LIBRARY_SRC = Cargo.toml Cargo.lock .cargo/config.toml $(shell find src upstream/crates -type f)
+LIBRARY_SRC = Cargo.toml Cargo.lock .cargo/config.toml $(shell find src sqlx-spi sqlx-spi-macros upstream/crates -type f)
 
 $(LIBRARY): $(LIBRARY_SRC)
 	PGRX_PG_CONFIG_PATH='$(PG_CONFIG)' CARGO_TARGET_DIR='$(CARGO_TARGET_DIR)' \
@@ -67,8 +67,7 @@ UPSTREAM_TESTS_DIR = $(CARGO_TARGET_DIR)/upstream-tests
 upstream-tests:
 	PGRX_PG_CONFIG_PATH='$(PG_CONFIG)' CARGO_TARGET_DIR='$(UPSTREAM_TESTS_DIR)' \
 	  RUSTC_WRAPPER='$(CURDIR)/tools/rustc-test-cfg.sh' \
-	  $(CARGO) build --locked --release --no-default-features --features pg$(PG_MAJOR),upstream-tests \
-	  --config 'build.rustflags=["--cfg", "lakekeeper_spi_test"]'
+	  $(CARGO) build --locked --release --no-default-features --features pg$(PG_MAJOR),upstream-tests
 
 install-upstream-tests: upstream-tests
 	$(MKDIR_P) '$(DESTDIR)$(pkglibdir)'

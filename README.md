@@ -7,8 +7,8 @@
 > interface below works and is tested against a live Lakekeeper catalog. Phase 2
 > runs Lakekeeper itself inside PostgreSQL: its REST API from background workers,
 > and a SQL function that answers a catalog request inside the caller's
-> transaction. Phase 2 builds Lakekeeper from a branch that adds the build flag it
-> needs, which is not yet part of an upstream release. There is no tagged release
+> transaction. Phase 2 builds Lakekeeper from a branch that adds the few hooks it
+> needs, which are not yet part of an upstream release. There is no tagged release
 > yet, so column names and function signatures can still change. Phase 3 is a
 > proposal.
 > If you want to shape them, now is the time: see [Getting involved](#getting-involved).
@@ -368,10 +368,10 @@ of the Iceberg ecosystem connect exactly as they would to a standalone Lakekeepe
 
 This is the phase where the separate service becomes unnecessary: Lakekeeper's
 REST API, its background tasks and its authorization all run inside PostgreSQL.
-Upstream Lakekeeper builds its PostgreSQL backend without sqlx under a build flag,
-`--cfg lakekeeper_spi`, and the extension supplies the SPI engine that backend
-runs on; until upstream ships the flag, the `upstream` submodule tracks a branch
-that adds it.
+Lakekeeper's PostgreSQL backend builds unchanged: the extension's build puts its
+own implementation of the part of sqlx's API that backend uses, over SPI, in place
+of sqlx. Until upstream releases the few hooks the extension calls, the `upstream`
+submodule tracks a branch that adds them.
 
 ### Phase 3: Beyond core Lakekeeper
 
@@ -414,9 +414,9 @@ things, but it will surprise Postgres DBAs and needs careful documentation.
 **Lockstep with upstream.** The extension builds against Lakekeeper's persistence layer,
 which is not a stable public API, so we track upstream releases in lockstep. Two rules
 keep that cheap: the views are the stable interface, versioned with upstream's
-migrations, and the embedded build needs one upstream change: a build flag under which
-Lakekeeper's PostgreSQL backend runs on an engine the extension supplies. Upstream's own
-tests then run against that engine unchanged.
+migrations, and the embedded build needs no change to Lakekeeper's PostgreSQL backend:
+the extension's build puts its own implementation of the part of sqlx's API the backend
+uses in place of sqlx. Upstream's own tests then run against it unchanged.
 
 **Toolchain.** Upstream Lakekeeper targets a recent Rust MSRV, and `pgrx` has
 historically lagged on new toolchain support. Lakekeeper 0.15.3 and pgrx 0.19.5

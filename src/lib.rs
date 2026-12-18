@@ -1,14 +1,11 @@
-//! The native part of pg_lakekeeper: Lakekeeper's catalog server, built with
-//! `--cfg lakekeeper_spi` so that its PostgreSQL backend runs every statement
+//! The native part of pg_lakekeeper: Lakekeeper's catalog server, built over
+//! `sqlx-spi`, the replacement of sqlx, so that its PostgreSQL backend runs every statement
 //! through SPI in the backend that serves the request.
 //!
 //! - Background workers serve Lakekeeper's REST API over HTTP, and another runs
 //!   its task queues.
 //! - `request` answers one REST request inside the caller's transaction.
 //! - `migrate` applies Lakekeeper's migrations inside the caller's transaction.
-
-#[cfg(not(lakekeeper_spi))]
-compile_error!("pg_lakekeeper builds Lakekeeper with `--cfg lakekeeper_spi`, which .cargo/config.toml sets");
 
 mod call;
 mod catalog;
@@ -57,7 +54,8 @@ static WORKER_IDLE_EXIT: GucSetting<i32> = GucSetting::<i32>::new(60);
 
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
-    let _ = pgdb::install(&engine::ENGINE);
+    let _ = sqlx::install(&engine::ENGINE);
+    lakekeeper_storage_postgres::disable_inline_cleanup();
     // The settings below take effect at server start, so they exist only when the
     // library is preloaded; PostgreSQL refuses to define them later.
     // SAFETY: a read of a flag the postmaster sets while it loads libraries.
