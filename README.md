@@ -230,8 +230,12 @@ switch of the management API covers only the process that answers it, as in
 Lakekeeper: here, one HTTP worker.
 
 The HTTP workers also record Lakekeeper's endpoint statistics for the requests they
-serve, and delete expired idempotency records at the interval of Lakekeeper's
-health checks.
+serve.
+
+Lakekeeper's idempotency check starts a cleanup of expired idempotency records with
+a probability of 1%. The task worker runs that cleanup in its own session, never in
+the transaction of the request whose check started it. With
+`pg_lakekeeper.task_workers` off, expired idempotency records are not deleted.
 
 ### Migrating
 

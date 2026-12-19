@@ -1,7 +1,9 @@
-//! The task worker: a background worker that runs Lakekeeper's task queues, one
-//! task at a time, in the engine's owned mode. The first HTTP worker materializes
-//! Lakekeeper's task schedules and starts the task worker when a task is due, and
-//! the task worker exits once it ran no task for `pg_lakekeeper.worker_idle_exit`.
+//! The task worker: a background worker that runs Lakekeeper's task queues in the
+//! engine's owned mode, and the cleanups of expired idempotency records that
+//! Lakekeeper's idempotency checks ask for. The first HTTP worker materializes
+//! Lakekeeper's task schedules and starts the task worker when a task is due or a
+//! cleanup was asked for, and the task worker exits once it ran no task for
+//! `pg_lakekeeper.worker_idle_exit`.
 //! On a server with no HTTP worker, the postmaster starts and restarts the task
 //! worker, which then materializes the schedules itself.
 
@@ -39,6 +41,17 @@ use crate::{
 /// Whether a task worker runs.
 // SAFETY: no other shared memory is named so.
 pub static RUNNING: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper task worker") };
+
+/// Whether a check drew a cleanup of expired idempotency records that the task
+/// worker has not started.
+// SAFETY: no other shared memory is named so.
+pub static CLEANUP_WANTED: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper idempotency cleanup") };
+
+/// Lakekeeper's cleanup hook: asks the task worker for a cleanup of expired
+/// idempotency records.
+pub fn want_cleanup() {
+    CLEANUP_WANTED.get().store(true, Ordering::SeqCst);
+}
 
 /// Registers a task worker that the postmaster starts and restarts, for a server
 /// with no HTTP worker to start one.
@@ -116,7 +129,8 @@ async fn run(on_demand: bool, stop: CancellationToken) -> Result<(), String> {
 /// gives each, until `stop` is cancelled; their transactions take turns in the
 /// process's session. A task worker started on demand cancels `stop` once it ran no
 /// task for `pg_lakekeeper.worker_idle_exit`; one that the postmaster starts also
-/// materializes the task schedules.
+/// materializes the task schedules. Each also runs the cleanups of expired
+/// idempotency records that checks ask for.
 async fn run_queues<A: Authorizer>(
     catalog: CatalogState,
     secrets: SecretsState,
@@ -129,28 +143,50 @@ async fn run_queues<A: Authorizer>(
     let runner = queues.task_queues_runner(stop.clone()).await;
     if on_demand {
         let idle = runner.drain_when_idle(crate::worker_idle_exit());
-        tokio::join!(runner.run_queue_workers(true), async {
-            idle.await;
-            stop.cancel();
-        });
+        tokio::join!(
+            runner.run_queue_workers(true),
+            async {
+                idle.await;
+                stop.cancel();
+            },
+            every_period(stop.clone(), clean_if_wanted)
+        );
     } else {
         let catalog = &catalog;
         tokio::join!(
             runner.run_queue_workers(true),
-            every_period(stop.clone(), move || materialize(catalog))
+            every_period(stop.clone(), move || async move {
+                materialize(catalog).await;
+                clean_if_wanted().await;
+            })
         );
+    }
+}
+
+/// Runs Lakekeeper's cleanup of expired idempotency records when a check asked
+/// for one, in batches until one deletes none.
+async fn clean_if_wanted() {
+    if CLEANUP_WANTED.get().swap(false, Ordering::SeqCst) {
+        while lakekeeper_storage_postgres::cleanup_expired_idempotency_records(sqlx::PgPool::new()).await > 0 {}
     }
 }
 
 /// Run by the first HTTP worker until `stop` is cancelled: each pass materializes
 /// the due task schedules and, when no task worker runs and a queue it would run
-/// has a task due, starts one. Each pass is a unit of work.
+/// has a task due or a check asked for a cleanup, starts one. Each pass is a unit
+/// of work.
 pub async fn start_when_due(stop: CancellationToken) {
     let catalog = &catalog::state().0;
     every_period(stop, move || async move {
         let pass = unit(None, async {
             materialize(catalog).await;
-            if RUNNING.get().load(Ordering::SeqCst) { Ok(false) } else { due(catalog).await }
+            if RUNNING.get().load(Ordering::SeqCst) {
+                Ok(false)
+            } else if CLEANUP_WANTED.get().load(Ordering::SeqCst) {
+                Ok(true)
+            } else {
+                due(catalog).await
+            }
         });
         match pass.await.map_err(|e| e.to_string()).and_then(|due| due) {
             Ok(true) => {

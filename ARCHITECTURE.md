@@ -245,8 +245,8 @@ runs: its options keep no settings, and connecting fails, because the catalog ru
 in the calling session and opens no connections.
 
 The `upstream` submodule tracks a Lakekeeper branch that adds the hooks the
-extension calls: a switch that stops the idempotency check from starting cleanups
-of its own, a task runner that stops once idle, `serve`
+extension calls: a hook that the idempotency check calls in place of spawning a
+cleanup, a task runner that stops once idle, `serve`
 on any listener, and the period of the task schedule materializer.
 
 ### The engine
@@ -389,9 +389,7 @@ call to the database as a unit of work in turn with the requests (`src/unit.rs`)
 - the cloud event publisher, for the NATS, Kafka and tracing destinations
   Lakekeeper's configuration names. The worker creates the Kafka producer, which
   starts a thread to poll it, with every signal blocked, so that the thread runs
-  none of PostgreSQL's signal handlers;
-- Lakekeeper's cleanup of expired idempotency records, after the health checks,
-  repeated while a run deletes any, since each deletes at most 1000.
+  none of PostgreSQL's signal handlers.
 
 A `GET` or `HEAD` request with the `Pg-Lakekeeper-Snapshot` header is answered at
 the snapshot it names, an identifier returned by `pg_export_snapshot()`: each
@@ -433,6 +431,17 @@ first HTTP worker is restarted, exits at once. On a server with no HTTP worker,
 because `pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
 postmaster starts the task worker and restarts it after 5 seconds, and it runs the
 materializer itself, whose transactions take turns with the tasks' in the same way.
+
+Lakekeeper's idempotency check starts a cleanup of expired idempotency records with
+a probability of 1%, by spawning a tokio task. Spawned in the session that serves
+the request, the cleanup's `DELETE` would run inside the caller's transaction for
+`request()`, which runs a call's spawned tasks before it returns, and hold its row
+locks until the caller ends. The extension therefore sets Lakekeeper's cleanup
+hook, which sets a flag in shared memory in place of spawning the task. Each pass
+of the task worker that finds the flag set clears it and runs the cleanup, in
+batches of at most 1000 records until one deletes none, and the first HTTP worker
+starts a task worker for the flag as for a due task. With
+`pg_lakekeeper.task_workers` off, no cleanup runs.
 
 The task worker connects, waits and exits as the HTTP workers do; told to stop, it
 waits at most 20 seconds for its running task to finish. It runs nothing while
@@ -578,7 +587,8 @@ files that exits once idle, a task worker started again to expire a soft-deleted
 table, HTTP workers started while every one waits on a lock, up to
 `pg_lakekeeper.http_workers` and no more, that exit once idle, a connection per
 HTTP/1 request, endpoint statistics, and the cleanup of expired idempotency
-records; the test server sets
+records that checks ask for, over HTTP and from `request()` in a transaction that
+the cleanup leaves untouched; the test server sets
 `pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it checks, from the host,
 that the server log has audit records for requests over HTTP and through
 `request()`, and that NATS and Kafka received cloud events for a request over HTTP

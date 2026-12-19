@@ -409,27 +409,14 @@ fn error(status: StatusCode, message: String) -> Response {
     IcebergErrorResponse::from(ErrorModel::new(message, kind, status.as_u16(), None)).into_response()
 }
 
-/// Runs the health checks the router reports, and Lakekeeper's cleanup of expired
-/// idempotency records, each as a unit of work, at the frequency Lakekeeper's
-/// health checks are configured with.
+/// Runs the health checks the router reports, each as a unit of work, at the
+/// frequency Lakekeeper's health checks are configured with.
 async fn check_health(checks: Vec<Arc<dyn HealthExt + Send + Sync>>, stop: CancellationToken) {
     let every = Duration::from_secs(lakekeeper::CONFIG.health_check_frequency_seconds);
     loop {
         for check in &checks {
             if let Err(e) = unit(None, check.update_health()).await {
                 lakekeeper::tracing::warn!("health check failed: {e}");
-            }
-        }
-        // A run deletes one batch, so another follows while the last deleted any.
-        loop {
-            let cleanup = lakekeeper_storage_postgres::cleanup_expired_idempotency_records(sqlx::PgPool::new());
-            match unit(None, cleanup).await {
-                Ok(0) => break,
-                Ok(_) => {}
-                Err(e) => {
-                    lakekeeper::tracing::warn!("the cleanup of idempotency records failed: {e}");
-                    break;
-                }
             }
         }
         tokio::select! {

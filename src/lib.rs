@@ -55,7 +55,6 @@ static WORKER_IDLE_EXIT: GucSetting<i32> = GucSetting::<i32>::new(60);
 #[pg_guard]
 pub extern "C-unwind" fn _PG_init() {
     let _ = sqlx::install(&engine::ENGINE);
-    lakekeeper_storage_postgres::disable_inline_cleanup();
     // The settings below take effect at server start, so they exist only when the
     // library is preloaded; PostgreSQL refuses to define them later.
     // SAFETY: a read of a flag the postmaster sets while it loads libraries.
@@ -117,13 +116,17 @@ pub extern "C-unwind" fn _PG_init() {
         GucFlags::UNIT_S,
     );
     use crate::{
-        tasks::RUNNING as TASK_WORKER_RUNNING,
+        tasks::{CLEANUP_WANTED, RUNNING as TASK_WORKER_RUNNING},
         worker::{ASKED as HTTP_WORKER_ASKED, BUSY as HTTP_WORKERS_BUSY, RUNNING as HTTP_WORKERS_RUNNING},
     };
     pgrx::pg_shmem_init!(HTTP_WORKERS_RUNNING);
     pgrx::pg_shmem_init!(HTTP_WORKERS_BUSY);
     pgrx::pg_shmem_init!(HTTP_WORKER_ASKED);
     pgrx::pg_shmem_init!(TASK_WORKER_RUNNING);
+    pgrx::pg_shmem_init!(CLEANUP_WANTED);
+    // A check that draws a cleanup of expired idempotency records leaves it to the
+    // task worker, so that it runs in no caller's transaction.
+    lakekeeper_storage_postgres::set_cleanup_hook(tasks::want_cleanup);
     // With no HTTP worker to start the task worker, the postmaster starts it.
     if !worker::register(HTTP_WORKERS.get()) && TASK_WORKERS.get() {
         tasks::register();

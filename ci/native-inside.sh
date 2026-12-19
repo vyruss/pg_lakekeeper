@@ -32,6 +32,22 @@ due_schedule() {
             now() - interval '1 hour', '{}', now() - interval '1 hour'
         FROM project LIMIT 1 RETURNING schedule_id"
 }
+# Adds 50 idempotency records of warehouse `wh` that expired a day ago.
+age_records() {
+    q -c "INSERT INTO idempotency_record (idempotency_key, warehouse_id, operation, http_status, created_at)
+        SELECT gen_random_uuid(), warehouse_id, 'createNamespace', 200, now() - interval '1 day'
+        FROM warehouse, generate_series(1, 50) WHERE warehouse_name = 'wh'" >/dev/null
+}
+expired_records="SELECT count(*) FROM idempotency_record WHERE created_at < now() - interval '1 hour'"
+expired() { q -c "$expired_records"; }
+# A query that creates the namespaces `$1`1 to `$1``$2` with request(), each with an
+# idempotency key, and prints how many were created. A check asks for a cleanup
+# with a probability of 1%, so 1500 checks miss with a probability below 1e-6.
+keyed_requests() {
+    echo "SELECT count(*) FROM generate_series(1, $2) g, LATERAL pglakekeeper.request('POST', '$ns',
+        jsonb_build_object('namespace', jsonb_build_array('$1' || g)),
+        jsonb_build_object('Idempotency-Key', gen_random_uuid()::text)) WHERE status = 200"
+}
 # The number of objects in the warehouse bucket under a prefix.
 objects() {
     listing=$(curl -sf --aws-sigv4 'aws:amz:local-01:s3' --user minio-root-user:minio-root-password \
@@ -58,6 +74,11 @@ if [ "${1:-}" = without-http-workers ]; then
     sleep 3
     expect 'task workers once idle' "$(task_workers)" 1
     wait_for 'the task of a due schedule' 30 1 q -c "SELECT count(*) FROM task WHERE entity_id = '$(due_schedule by-the-task-worker)'"
+    echo '--- with no HTTP worker, the task worker runs the cleanup a check asks for ---'
+    ns=/catalog/v1/$prefix/namespaces
+    age_records
+    expect 'keyed requests' "$(q -c "$(keyed_requests keyed_t 1500)")" 1500
+    wait_for 'expired idempotency records' 30 0 expired
     echo 'native tests without HTTP workers passed'
     exit 0
 fi
@@ -228,10 +249,25 @@ expect 'connections of two requests in one curl' \
 echo '--- endpoint statistics are recorded ---'
 wait_for 'endpoint statistics' 30 t q -c 'SELECT count(*) > 0 FROM endpoint_statistics'
 
-echo '--- expired idempotency records are cleaned up ---'
-q -c "INSERT INTO idempotency_record (idempotency_key, warehouse_id, operation, http_status, created_at)
-    SELECT gen_random_uuid(), warehouse_id, 'createNamespace', 200, now() - interval '1 day'
-    FROM warehouse WHERE warehouse_name = 'wh'" >/dev/null
-wait_for 'expired idempotency records' 30 0 q -c "SELECT count(*) FROM idempotency_record WHERE created_at < now() - interval '1 hour'"
+echo '--- a cleanup a check in a transaction asks for runs in the task worker, outside it ---'
+age_records
+# At REPEATABLE READ the transaction sees the records it did not delete itself.
+expect 'expired records seen by the transaction before and after its keyed requests' \
+    "$(q -q -c 'BEGIN ISOLATION LEVEL REPEATABLE READ' -c "$expired_records" -c "$(keyed_requests keyed_s 1500)" \
+        -c "$expired_records" -c 'COMMIT' | tr '\n' ' ')" \
+    '50 1500 50 '
+wait_for 'expired idempotency records after the transaction' 30 0 expired
+
+echo '--- a cleanup a check over HTTP asks for runs in the task worker ---'
+age_records
+sent=0
+while [ "$(expired)" != 0 ] && [ "$sent" -lt 3000 ]; do
+    for _ in $(seq 100); do
+        sent=$((sent + 1))
+        curl -s -o /dev/null -X POST -H 'content-type: application/json' \
+            -H "Idempotency-Key: $(cat /proc/sys/kernel/random/uuid)" -d "{\"namespace\": [\"keyed_h$sent\"]}" "$api$ns"
+    done
+done
+wait_for 'expired idempotency records after keyed requests over HTTP' 30 0 expired
 
 echo 'native tests passed'
