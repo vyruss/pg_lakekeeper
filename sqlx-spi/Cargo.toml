@@ -31,6 +31,7 @@ serde_json = "1.0"
 similar = { version = "3.0.0", optional = true }
 sqlx-spi-macros = { path = "../sqlx-spi-macros" }
 thiserror = "2.0.0"
+tokio = { version = "1.41", features = ["rt", "sync"] }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3.18", optional = true }
 tracing-test = { version = "0.2.5", optional = true }

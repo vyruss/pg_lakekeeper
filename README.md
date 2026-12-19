@@ -217,14 +217,14 @@ serve on.
 ### Background tasks
 
 With `pg_lakekeeper.task_workers` on, a background worker runs Lakekeeper's
-background tasks one at a time: the expiry of soft-deleted tables, the purge of a
+background tasks: the expiry of soft-deleted tables, the purge of a
 dropped table's files, and the cleanup of the task log. The first HTTP worker
 creates the cleanup tasks from Lakekeeper's task schedules, and starts the task
 worker when a task is due; the task worker exits once it ran no task for
 `pg_lakekeeper.worker_idle_exit`. With `pg_lakekeeper.http_workers` at `0`, the task
 worker runs while the server runs and creates the scheduled tasks itself. A
-`LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off; with any other
-number, the queue's tasks still run one at a time. No task runs while
+`LAKEKEEPER__TASK_*_WORKERS` setting of `0` turns its queue off. The tasks run as Lakekeeper runs them,
+and their transactions take turns in the worker's one database session. No task runs while
 `LAKEKEEPER__MAINTENANCE_MODE` makes Lakekeeper read-only. The maintenance-mode
 switch of the management API covers only the process that answers it, as in
 Lakekeeper: here, one HTTP worker.

@@ -164,3 +164,33 @@ async fn migrate(pool: &sqlx::PgPool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Two tokio tasks of one worker open transactions that write and stay open
+/// across an await: the second waits for the first to end, as it would wait for
+/// a lock in a second session, rather than overlap it in the worker's one session.
+async fn transactions_of_two_tasks_take_turns(pool: sqlx::PgPool) {
+    sqlx::raw_sql("CREATE TABLE pgl_turn (n int)").execute(&pool).await.unwrap();
+    let write = |n: i32| {
+        let pool = pool.clone();
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("INSERT INTO pgl_turn VALUES ($1)").bind(n).execute(&mut *tx).await.unwrap();
+            tokio::task::yield_now().await;
+            tx.commit().await.unwrap();
+        }
+    };
+    let (first, second) = tokio::join!(tokio::spawn(write(1)), tokio::spawn(write(2)));
+    first.unwrap();
+    second.unwrap();
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM pgl_turn").fetch_one(&pool).await.unwrap();
+    assert_eq!(rows, 2);
+}
+
+sqlx::__private::inventory::submit! {
+    sqlx::testing::Test {
+        path: "pg_lakekeeper::harness::transactions_of_two_tasks_take_turns",
+        migrations: sqlx::testing::Migrations::None,
+        ignored: false,
+        run: |pool| Box::pin(transactions_of_two_tasks_take_turns(pool)),
+    }
+}

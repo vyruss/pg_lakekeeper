@@ -10,6 +10,7 @@ use super::{
     engine::{TxId, installed},
     error::{Error, Result},
     query::{SqlSafeStr, SqlStr},
+    turn::{Turn, take},
 };
 
 /// The database the handles reach.
@@ -47,7 +48,7 @@ impl PgPool {
         &self,
         statement: impl SqlSafeStr,
     ) -> Result<Transaction<'static, Postgres>> {
-        Transaction::open(&statement.into_sql_str())
+        Transaction::open(&statement.into_sql_str()).await
     }
 
     /// A connection that belongs to no transaction.
@@ -84,7 +85,7 @@ impl Connection for PgConnection {
     async fn begin(&mut self) -> Result<Transaction<'_, Postgres>> {
         match self.tx {
             Some(parent) => Transaction::savepoint(parent),
-            None => Transaction::open(&SqlStr::from_static("BEGIN")),
+            None => Transaction::open(&SqlStr::from_static("BEGIN")).await,
         }
     }
 
@@ -92,7 +93,7 @@ impl Connection for PgConnection {
         &mut self,
         statement: impl SqlSafeStr + Send,
     ) -> Result<Transaction<'_, Postgres>> {
-        Transaction::open(&statement.into_sql_str())
+        Transaction::open(&statement.into_sql_str()).await
     }
 }
 
@@ -101,11 +102,13 @@ impl Connection for PgConnection {
 pub struct Transaction<'c, DB> {
     conn: PgConnection,
     open: bool,
+    /// Held by a top-level transaction until it ends.
+    _turn: Option<Turn>,
     _marker: PhantomData<(&'c mut (), DB)>,
 }
 
 impl Transaction<'_, Postgres> {
-    fn open(statement: &SqlStr) -> Result<Self> {
+    async fn open(statement: &SqlStr) -> Result<Self> {
         let (head, rest) = statement
             .as_str()
             .split_once(';')
@@ -125,8 +128,9 @@ impl Transaction<'_, Postgres> {
                 )));
             }
         };
+        let turn = take().await;
         let engine = installed()?;
-        let transaction = Self::opened(engine.begin(read_only)?);
+        let transaction = Self::opened(engine.begin(read_only)?, Some(turn));
         if !rest.trim().is_empty() {
             engine.execute_script(transaction.conn.tx, rest)?;
         }
@@ -134,13 +138,14 @@ impl Transaction<'_, Postgres> {
     }
 
     fn savepoint(parent: TxId) -> Result<Self> {
-        Ok(Self::opened(installed()?.savepoint(parent)?))
+        Ok(Self::opened(installed()?.savepoint(parent)?, None))
     }
 
-    fn opened(tx: TxId) -> Self {
+    fn opened(tx: TxId, turn: Option<Turn>) -> Self {
         Self {
             conn: PgConnection { tx: Some(tx) },
             open: true,
+            _turn: turn,
             _marker: PhantomData,
         }
     }
@@ -286,7 +291,7 @@ impl<'c> Acquire<'c> for &'c PgPool {
     }
 
     async fn begin(self) -> Result<Transaction<'c, Postgres>> {
-        Transaction::open(&SqlStr::from_static("BEGIN"))
+        Transaction::open(&SqlStr::from_static("BEGIN")).await
     }
 }
 

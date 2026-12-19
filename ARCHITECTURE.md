@@ -246,7 +246,7 @@ in the calling session and opens no connections.
 
 The `upstream` submodule tracks a Lakekeeper branch that adds the hooks the
 extension calls: a switch that stops the idempotency check from starting cleanups
-of its own, a task runner that runs one task at a time and stops once idle, `serve`
+of its own, a task runner that stops once idle, `serve`
 on any listener, and the period of the task schedule materializer.
 
 ### The engine
@@ -414,10 +414,12 @@ queues with upstream's own code: the soft-deletion queue, which removes
 soft-deleted tables once they expire; the purge queue, which deletes a dropped
 table's files; and the task-log cleanup queue. A queue that
 `LAKEKEEPER__TASK_*_WORKERS`, or its `ICEBERG_REST__` form, sets to zero is not run.
-The queues' workers, as many as Lakekeeper's configuration gives each queue, share
-one lock, which a worker takes before it picks a task and holds until the task
-ends, so the process runs one task at a time and the engine's one-writer rule
-holds without units of work.
+The queues' workers, as many as Lakekeeper's configuration gives each queue, run
+as tokio tasks, as in Lakekeeper, and share the worker's one database session.
+`sqlx-spi` therefore runs one task's transactions at a time: a transaction, or a
+statement outside one, waits while another tokio task holds a transaction open,
+and a task that holds one opens more without waiting. The engine's one-writer
+rule then holds without units of work.
 
 The first HTTP worker runs Lakekeeper's task schedule materializer, which creates
 the queues' scheduled tasks, each pass a unit of work, at the materializer's
@@ -430,7 +432,7 @@ first. A task worker that starts while another runs, which can happen after the
 first HTTP worker is restarted, exits at once. On a server with no HTTP worker,
 because `pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
 postmaster starts the task worker and restarts it after 5 seconds, and it runs the
-materializer itself, in turn with its tasks under the same lock.
+materializer itself, whose transactions take turns with the tasks' in the same way.
 
 The task worker connects, waits and exits as the HTTP workers do; told to stop, it
 waits at most 20 seconds for its running task to finish. It runs nothing while

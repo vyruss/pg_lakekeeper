@@ -5,10 +5,7 @@
 //! On a server with no HTTP worker, the postmaster starts and restarts the task
 //! worker, which then materializes the schedules itself.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lakekeeper::{
     CONFIG, CancellationToken,
@@ -116,10 +113,10 @@ async fn run(on_demand: bool, stop: CancellationToken) -> Result<(), String> {
 }
 
 /// Runs the queues upstream registers, with the workers Lakekeeper's configuration
-/// gives each, one task at a time, until `stop` is cancelled. A task
-/// worker started on demand cancels `stop` once it ran no task for
-/// `pg_lakekeeper.worker_idle_exit`; one that the postmaster starts materializes
-/// the task schedules in turn with its tasks.
+/// gives each, until `stop` is cancelled; their transactions take turns in the
+/// process's session. A task worker started on demand cancels `stop` once it ran no
+/// task for `pg_lakekeeper.worker_idle_exit`; one that the postmaster starts also
+/// materializes the task schedules.
 async fn run_queues<A: Authorizer>(
     catalog: CatalogState,
     secrets: SecretsState,
@@ -129,8 +126,7 @@ async fn run_queues<A: Authorizer>(
 ) {
     let queues = TaskQueueRegistry::new();
     queues.register_built_in_queues::<Store, _, _>(catalog.clone(), secrets, authorizer, CONFIG.task_poll_interval).await;
-    let turn: Arc<tokio::sync::Mutex<()>> = Arc::default();
-    let runner = queues.task_queues_runner(stop.clone()).await.one_task_at_a_time(Arc::clone(&turn));
+    let runner = queues.task_queues_runner(stop.clone()).await;
     if on_demand {
         let idle = runner.drain_when_idle(crate::worker_idle_exit());
         tokio::join!(runner.run_queue_workers(true), async {
@@ -138,13 +134,10 @@ async fn run_queues<A: Authorizer>(
             stop.cancel();
         });
     } else {
-        let (catalog, turn) = (&catalog, &turn);
+        let catalog = &catalog;
         tokio::join!(
             runner.run_queue_workers(true),
-            every_period(stop.clone(), move || async move {
-                let _turn = turn.lock().await;
-                materialize(catalog).await;
-            })
+            every_period(stop.clone(), move || materialize(catalog))
         );
     }
 }

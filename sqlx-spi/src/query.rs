@@ -8,6 +8,7 @@ use super::{
     error::{Error, Result},
     handles::{Executor, Postgres},
     row::{FromRow, PgRow},
+    turn::take,
 };
 
 /// SQL text that is safe to run as written.
@@ -131,11 +132,22 @@ impl PgQueryResult {
     }
 }
 
-fn run<'e, E: Executor<'e>>(executor: &E, sql: &SqlStr, arguments: PgArguments) -> Result<Output> {
+/// Runs a statement. One outside a transaction takes the turn for its run.
+async fn run<'e, E: Executor<'e>>(
+    executor: &E,
+    sql: &SqlStr,
+    arguments: PgArguments,
+) -> Result<Output> {
     if let Some(e) = arguments.error {
         return Err(e);
     }
-    Ok(installed()?.execute(executor.transaction(), sql.as_str(), &arguments.params)?)
+    let tx = executor.transaction();
+    let _turn = if tx.is_none() {
+        Some(take().await)
+    } else {
+        None
+    };
+    Ok(installed()?.execute(tx, sql.as_str(), &arguments.params)?)
 }
 
 fn into_rows(output: Output) -> impl Iterator<Item = PgRow> {
@@ -243,7 +255,7 @@ impl<'q, DB> Query<'q, DB, PgArguments> {
         self,
         executor: E,
     ) -> Result<PgQueryResult> {
-        let output = run(&executor, &self.sql, self.arguments)?;
+        let output = run(&executor, &self.sql, self.arguments).await?;
         Ok(PgQueryResult {
             rows_affected: output.rows_affected,
         })
@@ -267,7 +279,7 @@ impl<'q, DB> Query<'q, DB, PgArguments> {
         self,
         executor: E,
     ) -> Result<Option<PgRow>> {
-        Ok(into_rows(run(&executor, &self.sql, self.arguments)?).next())
+        Ok(into_rows(run(&executor, &self.sql, self.arguments).await?).next())
     }
 
     /// Runs the statement and returns its rows.
@@ -278,7 +290,7 @@ impl<'q, DB> Query<'q, DB, PgArguments> {
         self,
         executor: E,
     ) -> Result<Vec<PgRow>> {
-        Ok(into_rows(run(&executor, &self.sql, self.arguments)?).collect())
+        Ok(into_rows(run(&executor, &self.sql, self.arguments).await?).collect())
     }
 }
 
@@ -315,7 +327,7 @@ where
         mut self,
         executor: E,
     ) -> Result<Option<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .next()
             .map(&mut self.mapper)
             .transpose()
@@ -329,7 +341,7 @@ where
         mut self,
         executor: E,
     ) -> Result<Vec<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .map(&mut self.mapper)
             .collect()
     }
@@ -363,7 +375,7 @@ where
         self,
         executor: E,
     ) -> Result<Option<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .next()
             .map(|row| O::from_row(&row))
             .transpose()
@@ -377,7 +389,7 @@ where
         self,
         executor: E,
     ) -> Result<Vec<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .map(|row| O::from_row(&row))
             .collect()
     }
@@ -408,7 +420,7 @@ impl<'q, DB, O: Decode> QueryScalar<'q, DB, O, PgArguments> {
         self,
         executor: E,
     ) -> Result<Option<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .next()
             .map(|row| row.decode_first())
             .transpose()
@@ -422,7 +434,7 @@ impl<'q, DB, O: Decode> QueryScalar<'q, DB, O, PgArguments> {
         self,
         executor: E,
     ) -> Result<Vec<O>> {
-        into_rows(run(&executor, &self.query.sql, self.query.arguments)?)
+        into_rows(run(&executor, &self.query.sql, self.query.arguments).await?)
             .map(|row| row.decode_first())
             .collect()
     }
@@ -444,7 +456,13 @@ impl RawSql {
     /// # Errors
     /// If a statement fails.
     pub async fn execute<'e, E: Executor<'e>>(self, executor: E) -> Result<PgQueryResult> {
-        let rows_affected = installed()?.execute_script(executor.transaction(), self.0.as_str())?;
+        let tx = executor.transaction();
+        let _turn = if tx.is_none() {
+            Some(take().await)
+        } else {
+            None
+        };
+        let rows_affected = installed()?.execute_script(tx, self.0.as_str())?;
         Ok(PgQueryResult { rows_affected })
     }
 }
