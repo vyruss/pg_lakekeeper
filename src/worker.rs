@@ -164,8 +164,8 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
             tokio::spawn(tasks::start_when_due(stop.clone()));
         }
         let served = serve(listener, router, stop).await;
-        api.finish.await;
         let finished = async {
+            api.finish.await;
             for task in background {
                 let _ = task.await;
             }
