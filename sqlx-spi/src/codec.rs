@@ -511,7 +511,7 @@ impl<T: Decode> Decode for Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::embedded::engine::{DbError, Engine, Output, Param, TxId, install};
+    use crate::engine::{DbError, Engine, Output, Param, TxId, install};
 
     /// Resolves the one enum the fixtures use; nothing else is ever asked of it.
     struct Fixtures;

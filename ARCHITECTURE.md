@@ -615,9 +615,10 @@ that key. It covers the authorization model `migrate()` writes, a request withou
 a token refused, the user who bootstraps the server allowed to create a role and
 another user refused, over HTTP and through `request()`.
 
-`ci/upstream-test.sh <major>` runs Lakekeeper's own database tests against the
-engine. `make upstream-tests` builds the library with the `upstream-tests` feature
-and with `tools/rustc-test-cfg.sh` as the compiler wrapper, which compiles
+`ci/upstream-test.sh <major>` runs the unit tests of `sqlx-spi`, which cover the
+binary formats and the error classification, and Lakekeeper's own database tests
+against the engine. `make upstream-tests` builds the library with the
+`upstream-tests` feature and with `tools/rustc-test-cfg.sh` as the compiler wrapper, which compiles
 `lakekeeper-storage-postgres` with `cfg(test)`, so its tests are part of the
 library, and in one codegen unit, so that the linker keeps every test.
 The tests use crates the store does not depend on: `sqlx-spi` depends on them
