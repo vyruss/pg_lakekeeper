@@ -510,8 +510,8 @@ ci/               lint.sh  test.sh  inside.sh  load-db.sh
 ```
 
 `tools/fixture/generate.sh` brings up the pinned upstream image against PostgreSQL
-and MinIO, runs `populate.sh` to create catalog content through the REST API, and
-dumps the result. The content is chosen to make every shape the views render
+and an S3 store, runs `populate.sh` to create catalog content through the REST API,
+and dumps the result. The content is chosen to make every shape the views render
 appear at least once: three warehouses including a deactivated and a protected
 one, namespaces three deep, a table with nested struct, list and map fields and an
 identifier field, a partition spec and a sort order, two snapshots with a branch

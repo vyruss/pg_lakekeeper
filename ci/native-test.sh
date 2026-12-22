@@ -16,7 +16,8 @@ nats=pg-lakekeeper-native-nats-$pg
 subscriber=pg-lakekeeper-native-nats-sub-$pg
 kafka=pg-lakekeeper-native-kafka-$pg
 network=pg-lakekeeper-native-$pg
-minio=quay.io/minio/minio:RELEASE.2025-07-23T15-54-02Z
+# Silo is a fork of MinIO with the same settings, API and mc client.
+minio=pgsty/silo:RELEASE.2026-09-03T13-18-01Z
 
 cleanup() {
     docker rm -fv "$container" "$store" "$nats" "$subscriber" "$kafka" >/dev/null 2>&1 || true
