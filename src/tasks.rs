@@ -1,13 +1,16 @@
 //! The task worker: a background worker that runs Lakekeeper's task queues in the
 //! engine's owned mode, and the cleanups of expired idempotency records that
-//! Lakekeeper's idempotency checks ask for. The first HTTP worker materializes
+//! Lakekeeper's idempotency key checks ask for. The first HTTP worker materializes
 //! Lakekeeper's task schedules and starts the task worker when a task is due or a
 //! cleanup was asked for, and the task worker exits once it ran no task for
 //! `pg_lakekeeper.worker_idle_exit`.
 //! On a server with no HTTP worker, the postmaster starts and restarts the task
-//! worker, which then materializes the schedules itself.
+//! worker. A running task worker also materializes the schedules.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use lakekeeper::{
     CONFIG, CancellationToken,
@@ -16,11 +19,13 @@ use lakekeeper::{
         authz::Authorizer,
         maintenance_mode::MAINTENANCE,
         tasks::{
-            TaskConfig, TaskQueueDemandRequest, TaskQueueRegistry,
+            ArcTaskRunnerControl, DrainSettings, TaskConfig, TaskQueueDemandRequest, TaskQueueRegistry,
+            TaskRunnerControl,
             tabular_expiration_queue::SoftDeletionQueueConfig,
             tabular_purge_queue::PurgeQueueConfig,
             task_log_cleanup_queue::TaskLogCleanupConfig,
-            task_schedule::{materialize_due_task_schedules, materializer_period},
+            task_schedule::{materialize_due_task_schedules, materializer_period, task_schedule_materializer},
+            wait_for_stop_and_drain,
         },
     },
 };
@@ -42,10 +47,10 @@ use crate::{
 // SAFETY: no other shared memory is named so.
 pub static RUNNING: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper task worker") };
 
-/// Whether a check drew a cleanup of expired idempotency records that the task
-/// worker has not started.
+/// Whether an idempotency key check drew a cleanup of expired idempotency records
+/// that the task worker has not started.
 // SAFETY: no other shared memory is named so.
-pub static CLEANUP_WANTED: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper idempotency cleanup") };
+pub static CLEANUP_WANTED: PgAtomic<AtomicBool> = unsafe { PgAtomic::new(c"pg_lakekeeper cleanup wanted") };
 
 /// Lakekeeper's cleanup hook: asks the task worker for a cleanup of expired
 /// idempotency records.
@@ -80,19 +85,11 @@ pub extern "C-unwind" fn pglakekeeper_task_main(arg: pg_sys::Datum) {
     if worker::wait_for_catalog().is_some() {
         let runtime = crate::runtime().unwrap_or_else(|e| pgrx::error!("cannot start the runtime: {e}"));
         engine::own(None).unwrap_or_else(|e| pgrx::error!("{}", e.message));
-        let stop = CancellationToken::new();
         let result = runtime.block_on(async {
-            tokio::spawn(worker::watch(stop.clone()));
-            let stopped = async {
-                stop.cancelled().await;
-                tokio::time::sleep(worker::STOP_WAIT).await;
-            };
+            let control = ArcTaskRunnerControl::default();
             tokio::select! {
-                result = run(on_demand, stop.clone()) => result,
-                () = stopped => {
-                    lakekeeper::tracing::warn!("the task worker stopped before its running task finished");
-                    Ok(())
-                }
+                result = run(Arc::clone(&control)) => result,
+                () = drained(&control, on_demand) => Ok(()),
             }
         });
         if let Err(e) = result {
@@ -110,76 +107,75 @@ unsafe extern "C-unwind" fn stopped(_code: i32, _arg: pg_sys::Datum) {
     RUNNING.get().store(false, Ordering::SeqCst);
 }
 
-/// Runs the queues until `stop` is cancelled, as upstream's server runs them:
-/// nothing while Lakekeeper is in read-only maintenance mode.
-async fn run(on_demand: bool, stop: CancellationToken) -> Result<(), String> {
+/// Waits until this process is told to stop or, when it was started on demand, ran no
+/// task for `pg_lakekeeper.worker_idle_exit`, and then until Lakekeeper's drain is done:
+/// the queues pick no more tasks, and the running ones finish.
+async fn drained(control: &TaskRunnerControl, on_demand: bool) {
+    let (signal, mut signals) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        worker::watch().await;
+        let _ = signal.send(());
+    });
+    let settings = DrainSettings {
+        drain_timeout: worker::STOP_WAIT,
+        idle_exit_after: on_demand.then(crate::worker_idle_exit),
+        max_lifetime: None,
+    };
+    wait_for_stop_and_drain(control, settings, &mut signals, &CancellationToken::new()).await;
+}
+
+/// Runs the queues with the authorizer Lakekeeper's configuration selects, until
+/// dropped.
+async fn run(control: ArcTaskRunnerControl) -> Result<(), String> {
     let (catalog, secrets) = catalog::state();
-    if CONFIG.maintenance_mode.is_read_only() {
-        stop.cancelled().await;
-        return Ok(());
-    }
     match catalog::authorizer(&catalog).await? {
-        Authorizers::AllowAll(authorizer) => run_queues(catalog, secrets, authorizer, on_demand, stop).await,
-        Authorizers::OpenFga(authorizer) => run_queues(catalog, secrets, *authorizer, on_demand, stop).await,
+        Authorizers::AllowAll(authorizer) => run_queues(catalog, secrets, authorizer, control).await,
+        Authorizers::OpenFga(authorizer) => run_queues(catalog, secrets, *authorizer, control).await,
     }
     Ok(())
 }
 
 /// Runs the queues upstream registers, with the workers Lakekeeper's configuration
-/// gives each, until `stop` is cancelled; their transactions take turns in the
-/// process's session. A task worker started on demand cancels `stop` once it ran no
-/// task for `pg_lakekeeper.worker_idle_exit`; one that the postmaster starts also
-/// materializes the task schedules. Each also runs the cleanups of expired
-/// idempotency records that checks ask for.
+/// gives each, whose transactions take turns in the process's session. Beside them it
+/// runs upstream's task schedule materializer and the cleanups of expired idempotency
+/// records that idempotency key checks ask for.
 async fn run_queues<A: Authorizer>(
     catalog: CatalogState,
     secrets: SecretsState,
     authorizer: A,
-    on_demand: bool,
-    stop: CancellationToken,
+    control: ArcTaskRunnerControl,
 ) {
+    // Never cancelled: the drain stops the queues.
+    let stop = CancellationToken::new();
     let queues = TaskQueueRegistry::new();
     queues.register_built_in_queues::<Store, _, _>(catalog.clone(), secrets, authorizer, CONFIG.task_poll_interval).await;
-    let runner = queues.task_queues_runner(stop.clone()).await;
-    if on_demand {
-        let idle = runner.drain_when_idle(crate::worker_idle_exit());
-        tokio::join!(
-            runner.run_queue_workers(true),
-            async {
-                idle.await;
-                stop.cancel();
-            },
-            every_period(stop.clone(), clean_if_wanted)
-        );
-    } else {
-        let catalog = &catalog;
-        tokio::join!(
-            runner.run_queue_workers(true),
-            every_period(stop.clone(), move || async move {
-                materialize(catalog).await;
-                clean_if_wanted().await;
-            })
-        );
-    }
+    let runner = queues.task_queues_runner(stop.clone()).await.with_control(control);
+    tokio::join!(
+        runner.run_queue_workers(true),
+        task_schedule_materializer::<Store>(catalog, CONFIG.task_poll_interval, stop.clone()),
+        every_period(stop, clean_if_wanted),
+    );
 }
 
-/// Runs Lakekeeper's cleanup of expired idempotency records when a check asked
-/// for one, in batches until one deletes none.
+/// Runs Lakekeeper's cleanup of expired idempotency records when an idempotency
+/// key check asked for one.
 async fn clean_if_wanted() {
     if CLEANUP_WANTED.get().swap(false, Ordering::SeqCst) {
-        while lakekeeper_storage_postgres::cleanup_expired_idempotency_records(sqlx::PgPool::new()).await > 0 {}
+        lakekeeper_storage_postgres::PostgresBackend::cleanup_expired_idempotency_records(sqlx::PgPool::new()).await;
     }
 }
 
 /// Run by the first HTTP worker until `stop` is cancelled: each pass materializes
 /// the due task schedules and, when no task worker runs and a queue it would run
-/// has a task due or a check asked for a cleanup, starts one. Each pass is a unit
-/// of work.
+/// has a task due or an idempotency key check asked for a cleanup, starts one. Each
+/// pass is a unit of work.
 pub async fn start_when_due(stop: CancellationToken) {
     let catalog = &catalog::state().0;
     every_period(stop, move || async move {
         let pass = unit(None, async {
-            materialize(catalog).await;
+            if let Err(e) = materialize_due_task_schedules::<Store>(catalog.clone()).await {
+                lakekeeper::tracing::error!("Failed to materialize task schedules: {e}");
+            }
             if RUNNING.get().load(Ordering::SeqCst) {
                 Ok(false)
             } else if CLEANUP_WANTED.get().load(Ordering::SeqCst) {
@@ -213,14 +209,6 @@ async fn every_period<F: Future<Output = ()>>(stop: CancellationToken, mut pass:
             () = stop.cancelled() => return,
             () = tokio::time::sleep(period) => {}
         }
-    }
-}
-
-/// Materializes the due task schedules, and logs a failure as upstream's
-/// materializer does.
-async fn materialize(catalog: &CatalogState) {
-    if let Err(e) = materialize_due_task_schedules::<Store>(catalog.clone()).await {
-        lakekeeper::tracing::error!("Failed to materialize task schedules: {e}");
     }
 }
 

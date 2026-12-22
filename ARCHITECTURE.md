@@ -244,10 +244,10 @@ the way. sqlx's connection and pool setup is there for code the extension never
 runs: its options keep no settings, and connecting fails, because the catalog runs
 in the calling session and opens no connections.
 
-The `upstream` submodule tracks a Lakekeeper branch that adds the hooks the
-extension calls: a hook that the idempotency check calls in place of spawning a
-cleanup, a task runner that stops once idle, `serve`
-on any listener, and the period of the task schedule materializer.
+The `upstream` submodule tracks a Lakekeeper branch with the four changes the
+extension needs: a hook that the idempotency key check calls in place of spawning
+its cleanup of expired idempotency records, a public drain for a task runner,
+`serve` on any listener, and a public period for the task schedule materializer.
 
 ### The engine
 
@@ -424,27 +424,27 @@ the queues' scheduled tasks, each pass a unit of work, at the materializer's
 period. After each pass, when no task worker runs, it asks Lakekeeper how many
 tasks of each queue the task worker runs are due or have a heartbeat that expired,
 and if there are any, starts one as a dynamic background worker. The task worker
-exits once it ran no task for `pg_lakekeeper.worker_idle_exit`, with Lakekeeper's
-own idle drain: it stops picking and lets a task picked in the meantime finish
-first. A task worker that starts while another runs, which can happen after the
-first HTTP worker is restarted, exits at once. On a server with no HTTP worker,
-because `pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
-postmaster starts the task worker and restarts it after 5 seconds, and it runs the
-materializer itself, whose transactions take turns with the tasks' in the same way.
+exits once it ran no task for `pg_lakekeeper.worker_idle_exit`. A task worker that
+starts while another runs, which can happen after the first HTTP worker is
+restarted, exits at once. On a server with no HTTP worker, because
+`pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
+postmaster starts the task worker and restarts it after 5 seconds. A running task
+worker also runs the materializer, whose transactions take turns with the tasks'
+in the same way.
 
-Lakekeeper's idempotency check starts a cleanup of expired idempotency records with
-a probability of 1%, by spawning a tokio task. Spawned in the session that serves
+Lakekeeper's idempotency key check starts a cleanup of expired idempotency records
+with a probability of 1%, by spawning a tokio task. Spawned in the session that serves
 the request, the cleanup's `DELETE` would run inside the caller's transaction for
 `request()`, which runs a call's spawned tasks before it returns, and hold its row
 locks until the caller ends. The extension therefore sets Lakekeeper's cleanup
 hook, which sets a flag in shared memory in place of spawning the task. Each pass
-of the task worker that finds the flag set clears it and runs the cleanup, in
-batches of at most 1000 records until one deletes none, and the first HTTP worker
-starts a task worker for the flag as for a due task. With
-`pg_lakekeeper.task_workers` off, no cleanup runs.
+of the task worker that finds the flag set clears it and runs the cleanup, which
+deletes at most 1000 records, and the first HTTP worker starts a task worker for
+the flag as for a due task. With `pg_lakekeeper.task_workers` off, no cleanup runs.
 
-The task worker connects, waits and exits as the HTTP workers do; told to stop, it
-waits at most 20 seconds for its running task to finish. It runs nothing while
+The task worker connects and waits as the HTTP workers do, and stops through
+Lakekeeper's own drain: it picks no more tasks and lets the running ones finish, for
+at most 20 seconds when it was told to stop. It runs nothing while
 `LAKEKEEPER__MAINTENANCE_MODE` makes Lakekeeper read-only, and the first HTTP worker
 then starts none. The maintenance-mode switch of the management API covers only
 the process that answers it, as in Lakekeeper, so it reaches one HTTP worker and no
@@ -587,15 +587,16 @@ files that exits once idle, a task worker started again to expire a soft-deleted
 table, HTTP workers started while every one waits on a lock, up to
 `pg_lakekeeper.http_workers` and no more, that exit once idle, a connection per
 HTTP/1 request, endpoint statistics, and the cleanup of expired idempotency
-records that checks ask for, over HTTP and from `request()` in a transaction that
-the cleanup leaves untouched; the test server sets
+records that idempotency key checks ask for, over HTTP and from `request()` in a
+transaction that the cleanup leaves untouched; the test server sets
 `pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it checks, from the host,
 that the server log has audit records for requests over HTTP and through
 `request()`, and that NATS and Kafka received cloud events for a request over HTTP
 and none for a request through `request()`. Then it restarts the server with
 `pg_lakekeeper.http_workers` at zero and checks that the task worker runs while the
 server runs, purging the files of a table dropped through `request()` and turning
-a due task schedule into a task.
+a due task schedule into a task, and that it exits when told to stop and is started
+again.
 
 `ci/openfga-test.sh <major>` runs the server with Lakekeeper's OpenFGA authorizer,
 an OpenFGA server, and an OpenID Connect provider that serves a key the script

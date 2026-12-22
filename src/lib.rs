@@ -124,8 +124,8 @@ pub extern "C-unwind" fn _PG_init() {
     pgrx::pg_shmem_init!(HTTP_WORKER_ASKED);
     pgrx::pg_shmem_init!(TASK_WORKER_RUNNING);
     pgrx::pg_shmem_init!(CLEANUP_WANTED);
-    // A check that draws a cleanup of expired idempotency records leaves it to the
-    // task worker, so that it runs in no caller's transaction.
+    // An idempotency key check that draws a cleanup of expired idempotency records
+    // leaves it to the task worker, so that it runs in no caller's transaction.
     lakekeeper_storage_postgres::set_cleanup_hook(tasks::want_cleanup);
     // With no HTTP worker to start the task worker, the postmaster starts it.
     if !worker::register(HTTP_WORKERS.get()) && TASK_WORKERS.get() {

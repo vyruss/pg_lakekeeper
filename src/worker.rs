@@ -157,7 +157,11 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
         let listener = WhenIdle { listener: tokio::net::TcpListener::from_std(listener)?, received: None };
         let background: Vec<_> = api.background.into_iter().map(tokio::spawn).collect();
         tokio::spawn(check_health(api.health_checks, stop.clone()));
-        tokio::spawn(watch(stop.clone()));
+        let told = stop.clone();
+        tokio::spawn(async move {
+            watch().await;
+            told.cancel();
+        });
         if extra {
             tokio::spawn(exit_when_idle(stop.clone()));
         } else if crate::TASK_WORKERS.get() {
@@ -426,18 +430,17 @@ async fn check_health(checks: Vec<Arc<dyn HealthExt + Send + Sync>>, stop: Cance
     }
 }
 
-/// Cancels `stop` on SIGTERM or when the postmaster dies. While no unit of work
+/// Returns on SIGTERM or when the postmaster dies. Until then, while no unit of work
 /// runs and no transaction is open, it does what a backend does while it waits
 /// for a command: rereads the configuration files after SIGHUP, absorbs
 /// procsignal barriers, drops a cancel request, reports table statistics, and
 /// warns of committed work a task worker lost.
-pub(crate) async fn watch(stop: CancellationToken) {
+pub(crate) async fn watch() {
     let mut reload = false;
     loop {
         tokio::time::sleep(POLL).await;
         // SAFETY: a check of the postmaster's pipe.
         if BackgroundWorker::sigterm_received() || !unsafe { pg_sys::PostmasterIsAliveInternal() } {
-            stop.cancel();
             return;
         }
         reload |= BackgroundWorker::sighup_received();

@@ -41,8 +41,9 @@ age_records() {
 expired_records="SELECT count(*) FROM idempotency_record WHERE created_at < now() - interval '1 hour'"
 expired() { q -c "$expired_records"; }
 # A query that creates the namespaces `$1`1 to `$1``$2` with request(), each with an
-# idempotency key, and prints how many were created. A check asks for a cleanup
-# with a probability of 1%, so 1500 checks miss with a probability below 1e-6.
+# idempotency key, and prints how many were created. An idempotency key check asks
+# for a cleanup with a probability of 1%, so 1500 of them miss with a probability
+# below 1e-6.
 keyed_requests() {
     echo "SELECT count(*) FROM generate_series(1, $2) g, LATERAL pglakekeeper.request('POST', '$ns',
         jsonb_build_object('namespace', jsonb_build_array('$1' || g)),
@@ -74,11 +75,17 @@ if [ "${1:-}" = without-http-workers ]; then
     sleep 3
     expect 'task workers once idle' "$(task_workers)" 1
     wait_for 'the task of a due schedule' 30 1 q -c "SELECT count(*) FROM task WHERE entity_id = '$(due_schedule by-the-task-worker)'"
-    echo '--- with no HTTP worker, the task worker runs the cleanup a check asks for ---'
+    echo '--- with no HTTP worker, the task worker runs the cleanup an idempotency key check asks for ---'
     ns=/catalog/v1/$prefix/namespaces
     age_records
     expect 'keyed requests' "$(q -c "$(keyed_requests keyed_t 1500)")" 1500
     wait_for 'expired idempotency records' 30 0 expired
+    echo '--- a task worker told to stop exits, and the postmaster starts another ---'
+    worker_pid() { q -c "SELECT coalesce(max(pid), 0) FROM pg_catalog.pg_stat_activity WHERE backend_type = 'pg_lakekeeper task worker'"; }
+    stopped=$(worker_pid)
+    q -c "SELECT pg_terminate_backend($stopped, 10000)" >/dev/null
+    expect 'the task worker is gone' "$(q -c "SELECT count(*) FROM pg_catalog.pg_stat_activity WHERE pid = $stopped")" 0
+    wait_for 'another task worker' 30 1 task_workers
     echo 'native tests without HTTP workers passed'
     exit 0
 fi
@@ -249,7 +256,7 @@ expect 'connections of two requests in one curl' \
 echo '--- endpoint statistics are recorded ---'
 wait_for 'endpoint statistics' 30 t q -c 'SELECT count(*) > 0 FROM endpoint_statistics'
 
-echo '--- a cleanup a check in a transaction asks for runs in the task worker, outside it ---'
+echo '--- a cleanup an idempotency key check in a transaction asks for runs in the task worker, outside it ---'
 age_records
 # At REPEATABLE READ the transaction sees the records it did not delete itself.
 expect 'expired records seen by the transaction before and after its keyed requests' \
@@ -258,7 +265,7 @@ expect 'expired records seen by the transaction before and after its keyed reque
     '50 1500 50 '
 wait_for 'expired idempotency records after the transaction' 30 0 expired
 
-echo '--- a cleanup a check over HTTP asks for runs in the task worker ---'
+echo '--- a cleanup an idempotency key check over HTTP asks for runs in the task worker ---'
 age_records
 sent=0
 while [ "$(expired)" != 0 ] && [ "$sent" -lt 3000 ]; do
