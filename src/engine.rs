@@ -776,6 +776,8 @@ unsafe fn run_statement(s: &mut State, scope: Scope, sql: &CStr, params: &[Param
     // SAFETY: on the backend's active thread, inside a transaction.
     unsafe {
         pg_sys::SPI_connect();
+        // Before the plan: preparing a statement waits for locks on its tables.
+        let entered = scope.enter();
         let oids: Vec<u32> = params.iter().map(|p| p.oid).collect();
         let plan = plan(s, sql, &oids);
         let (mut values, mut nulls): (Vec<_>, Vec<_>) =
@@ -786,7 +788,6 @@ unsafe fn run_statement(s: &mut State, scope: Scope, sql: &CStr, params: &[Param
             && plan.read_only
             && pg_sys::ActiveSnapshotSet();
         let (values, nulls) = (values.as_mut_ptr(), nulls.as_mut_ptr());
-        let entered = scope.enter();
         match joined_snapshot(mode, plan.read_only) {
             Some(snapshot) => pg_sys::SPI_execute_snapshot(
                 plan.ptr.0,

@@ -277,6 +277,20 @@ expect 'soft drop' "$(curl -s -o /dev/null -w '%{http_code}' -X DELETE "$api$sof
 expect 'the dropped table is kept as deleted' "$(q -c "SELECT count(*) FROM tabular WHERE name = 't2' AND deleted_at IS NOT NULL")" 1
 wait_for 'the soft-deleted table' 60 0 q -c "SELECT count(*) FROM tabular WHERE name = 't2'"
 
+echo '--- statement_timeout ends a wait for a lock while a statement is prepared ---'
+q -c "ALTER SYSTEM SET statement_timeout = '1s'" -c 'SELECT pg_reload_conf()' >/dev/null
+# An HTTP worker rereads the settings within 100 ms.
+sleep 1
+q -c 'SET statement_timeout = 0' -c 'BEGIN' -c 'LOCK TABLE role IN ACCESS EXCLUSIVE MODE' -c 'SELECT pg_sleep(30)' >/dev/null 2>&1 &
+locker=$!
+role_lock="pg_catalog.pg_locks WHERE relation = 'role'::regclass AND mode = 'AccessExclusiveLock' AND granted"
+wait_for 'the lock' 10 1 q -c "SELECT count(*) FROM $role_lock"
+# No request before this one reads the table, so no worker has the statement prepared.
+expect 'a request that needs the locked table' \
+    "$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' "$api/management/v1/role" || true)" 503
+q -c "SELECT pg_terminate_backend(pid) FROM $role_lock" -c 'ALTER SYSTEM RESET statement_timeout' -c 'SELECT pg_reload_conf()' >/dev/null
+wait "$locker" || true
+
 echo '--- HTTP workers start while every one is busy, up to pg_lakekeeper.http_workers ---'
 wait_for 'HTTP workers while idle' 30 1 http_workers
 # A session holds a lock that every listing of namespaces waits for.
