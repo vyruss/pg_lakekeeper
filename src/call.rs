@@ -154,7 +154,7 @@ pub fn joined<T>(
         );
     }
     if outcome.wrote {
-        fire_deferred_triggers(&schema);
+        fire_deferred_trigger(&schema);
     }
     // SAFETY: rolls back every setting changed since the nest level began.
     unsafe { pg_sys::AtEOXact_GUC(false, nest) };
@@ -290,33 +290,13 @@ fn drive<T>(runtime: &tokio::runtime::Runtime, future: impl Future<Output = T>) 
     }
 }
 
-/// Fires the pending events of the constraint triggers Lakekeeper defines on the
-/// catalog's tables now, under the call's settings, rather than at the caller's
-/// commit. The internal triggers of a deferrable foreign key or unique constraint
-/// are left to the caller's commit.
-fn fire_deferred_triggers(schema: &str) {
-    let names = pgrx::Spi::connect(|client| -> Result<Vec<String>, pgrx::spi::Error> {
-        client
-            .select(
-                "SELECT format('%I.%I', n.nspname, t.tgname)
-                   FROM pg_catalog.pg_trigger t
-                   JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
-                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                  WHERE t.tgdeferrable AND t.tginitdeferred AND NOT t.tgisinternal AND n.nspname = $1",
-                None,
-                &[schema.into()],
-            )?
-            .map(|row| row.get::<String>(1).map(Option::unwrap_or_default))
-            .collect::<Result<_, _>>()
-    })
-    .unwrap_or_else(|e| pgrx::error!("cannot list the catalog's deferred triggers: {e}"));
-    if names.is_empty() {
-        return;
-    }
-    let list = names.join(", ");
-    pgrx::Spi::run(&format!("SET CONSTRAINTS {list} IMMEDIATE"))
-        .and_then(|()| pgrx::Spi::run(&format!("SET CONSTRAINTS {list} DEFERRED")))
-        .unwrap_or_else(|e| pgrx::error!("cannot fire the catalog's deferred triggers: {e}"));
+/// Fires the pending events of `update_counts`, Lakekeeper's one deferred trigger,
+/// now, under the call's settings, rather than at the caller's commit.
+fn fire_deferred_trigger(schema: &str) {
+    let trigger = pgrx::spi::quote_qualified_identifier(schema, "update_counts");
+    pgrx::Spi::run(&format!("SET CONSTRAINTS {trigger} IMMEDIATE"))
+        .and_then(|()| pgrx::Spi::run(&format!("SET CONSTRAINTS {trigger} DEFERRED")))
+        .unwrap_or_else(|e| pgrx::error!("cannot fire the catalog's deferred trigger: {e}"));
 }
 
 /// The `response` composite: status, headers and body.

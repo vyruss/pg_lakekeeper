@@ -222,6 +222,21 @@ refused=$(q -c 'BEGIN' -c 'INSERT INTO app VALUES (100)' -c "$(commit 100 1)" -c
 expect 'the error' "$(printf '%s\n' "$refused" | grep '^ERROR')" 'ERROR:  the catalog refused the request: HTTP 409'
 expect 'after the refused commit' "$(committed)" "$head $rows"
 
+echo '--- a catalog write leaves the application'"'"'s deferred triggers to the commit ---'
+# request() fires this one alone.
+expect 'the deferred triggers of the catalog' "$(q -c "SELECT string_agg(c.relname || '.' || t.tgname, ' ')
+    FROM pg_catalog.pg_trigger t JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+    WHERE t.tginitdeferred AND NOT t.tgisinternal")" tabular.update_counts
+q -c "CREATE FUNCTION app_check() RETURNS trigger LANGUAGE plpgsql AS \$\$ BEGIN
+        IF EXISTS (SELECT FROM app WHERE snapshot < 0) THEN RAISE 'app has a negative snapshot'; END IF;
+        RETURN NULL;
+    END \$\$" \
+    -c 'CREATE CONSTRAINT TRIGGER app_check AFTER INSERT ON app DEFERRABLE INITIALLY DEFERRED
+        FOR EACH ROW EXECUTE FUNCTION app_check()' >/dev/null
+expect 'a row repaired after a catalog write' "$(q -c 'BEGIN' -c 'INSERT INTO app VALUES (-1)' \
+    -c "SELECT status FROM pglakekeeper.request('POST', '$ns', '{\"namespace\": [\"repaired\"]}')" \
+    -c 'DELETE FROM app WHERE snapshot < 0' -c 'COMMIT' 2>&1 | tr '\n' ' ')" 'BEGIN INSERT 0 1 200 DELETE 1 COMMIT '
+
 echo '--- no task worker runs while no task is due ---'
 expect 'task workers' "$(task_workers)" 0
 

@@ -321,8 +321,8 @@ mode inside the calling transaction.
   catalog change.
 - The function can be called from `XACT_EVENT_PRE_COMMIT`, under a snapshot that the
   callback pushes, so that a catalog commit is the last work of a transaction.
-- The constraint triggers Lakekeeper defines on its tables fire before the call
-  returns, under the call's settings, rather than at the caller's commit. The
+- Lakekeeper's one deferred trigger, `update_counts`, fires before the call returns,
+  under the call's settings, rather than at the caller's commit. The
   internal triggers of a deferrable foreign key that the caller's tables hold into
   the catalog still fire at the caller's commit.
 - The function can be called from a thread other than the backend's main thread,
@@ -578,9 +578,9 @@ upstream change shows up as a diff that names it.
 and the test helpers, restores it into an empty database with
 `pg_restore --exit-on-error`, and runs the suite against the restored copy.
 
-`ci/native-test.sh <major>` builds the library in a server container, restarts
-the server with the library preloaded, and runs `ci/native-inside.sh` there, with
-MinIO, NATS and Kafka on the same network. It covers the migration in a
+`ci/native-test.sh <major>` builds the library in a server container, restarts the
+server with the library preloaded, and runs `ci/native-inside.sh` there, with an
+S3 store, NATS and Kafka on the same network. It covers the migration in a
 rolled-back and in a committed transaction, the HTTP workers, a request that
 leaves the caller's settings unchanged, catalog writes that commit and roll back
 with the caller, a 404 response that leaves the transaction usable, a failed
@@ -589,24 +589,25 @@ and inside the exporting transaction, table commits over HTTP and through
 `request()`, in a statement and in a commit callback (`test/native/at_commit.c`),
 at `READ COMMITTED` and `REPEATABLE READ`, on top of a commit another session made
 since the transaction's snapshot, a refused table commit that aborts the caller's
-transaction, no task worker while no task is due, a due
-task schedule that becomes a task, no task worker for the queue that
+transaction, an application's deferred trigger that fires at the commit and not
+during a catalog write, no task worker while no task is due, a due task schedule
+that becomes a task, no task worker for the queue that
 `ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0` gives no workers, the signal masks of
 the threads the workers start, a task worker started to purge a dropped table's
 files that exits once idle, a task worker started again to expire a soft-deleted
-table, HTTP workers started while every one waits on a lock, up to
-`pg_lakekeeper.http_workers` and no more, that exit once idle, a connection per
-HTTP/1 request, endpoint statistics, and the cleanup of expired idempotency
-records that idempotency key checks ask for, over HTTP and from `request()` in a
-transaction that the cleanup leaves untouched; the test server sets
-`pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it checks, from the host,
-that the server log has audit records for requests over HTTP and through
-`request()`, and that NATS and Kafka received cloud events for a request over HTTP
-and none for a request through `request()`. Then it restarts the server with
-`pg_lakekeeper.http_workers` at zero and checks that the task worker runs while the
-server runs, purging the files of a table dropped through `request()` and turning
-a due task schedule into a task, and that it exits when told to stop and is started
-again.
+table, `statement_timeout` ending a wait for a lock, HTTP workers started while
+every one waits on a lock, up to `pg_lakekeeper.http_workers` and no more, that
+exit once idle, a connection per HTTP/1 request, endpoint statistics, and the
+cleanup of expired idempotency records that idempotency key checks ask for, over
+HTTP and from `request()` in a transaction that the cleanup leaves untouched; the
+test server sets `pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it
+checks, from the host, that the server log has audit records for requests over
+HTTP and through `request()`, and that NATS and Kafka received cloud events for a
+request over HTTP and none for a request through `request()`. Then it restarts the
+server with `pg_lakekeeper.http_workers` at zero and checks that the task worker
+runs while the server runs, purging the files of a table dropped through
+`request()` and turning a due task schedule into a task, and that it exits when
+told to stop and is started again.
 
 `ci/openfga-test.sh <major>` runs the server with Lakekeeper's OpenFGA authorizer,
 an OpenFGA server, and an OpenID Connect provider that serves a key the script
