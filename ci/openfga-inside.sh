@@ -40,7 +40,8 @@ in_session() {
     q -c "SELECT status FROM pglakekeeper.request('POST', '/management/v1/role', '{\"name\": \"$2\"}',
         jsonb_build_object('authorization', 'Bearer $1'))"
 }
-expect 'request() as another user' "$(in_session "$TOKEN_BOB" in_session_bob)" 403
+expect 'request() as another user' "$(in_session "$TOKEN_BOB" in_session_bob 2>&1 | grep '^ERROR')" \
+    'ERROR:  the catalog refused the request: HTTP 403'
 expect 'request() as the admin' "$(in_session "$TOKEN_ALICE" in_session_alice)" 201
 
 echo 'openfga tests passed'

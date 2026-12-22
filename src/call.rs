@@ -103,6 +103,16 @@ fn request(
         },
     );
     let (status, headers, body) = result.unwrap_or_else(|e| pgrx::error!("the catalog request failed: {e}"));
+    // A refused write raises, as a statement that fails does, so that the caller's own
+    // writes never commit without it.
+    if !reads && status >= 400 {
+        pgrx::ereport!(
+            ERROR,
+            pgrx::PgSqlErrorCode::ERRCODE_TRANSACTION_ROLLBACK,
+            format!("the catalog refused the request: HTTP {status}"),
+            body.unwrap_or_default().to_string()
+        );
+    }
     (i32::from(status), serde_json::Value::Object(headers), body)
 }
 

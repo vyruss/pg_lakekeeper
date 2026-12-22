@@ -71,6 +71,8 @@ wait_ready() {
 
 wait_ready
 docker exec "$container" sh -c 'cp -a /src /work && make -C /work && make -C /work install'
+docker exec "$container" sh -c 'gcc -shared -fPIC -I"$(pg_config --includedir-server)" /src/test/native/at_commit.c \
+    -o "$(pg_config --pkglibdir)/at_commit.so"'
 docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 \
     -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_lakekeeper'"
 docker restart "$container" >/dev/null

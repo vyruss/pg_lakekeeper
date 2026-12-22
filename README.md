@@ -307,12 +307,19 @@ COMMIT;
 - A statement that fails aborts the calling transaction with that statement's
   error. For example, creating a namespace that already exists fails with
   SQLSTATE `23505`, where the REST API answers 409.
+- A write that the catalog refuses, with an HTTP status of 400 or above, aborts the
+  calling transaction too: the error names the status, and its detail is the
+  response body. The caller's own writes therefore never commit without the catalog
+  change.
 - The request is authenticated and authorized as one over HTTP is: an
   `authorization` entry in `headers` carries the caller's token.
 - The call writes its audit record when it returns, before the caller's
   transaction commits or rolls back. The record carries only the email that the
   token names. The call publishes no cloud event and counts toward no endpoint
   statistics, because its changes are not done until the caller commits.
+- An extension can call `request()` while the transaction commits, from
+  `XACT_EVENT_PRE_COMMIT`. No snapshot is active then, so the extension pushes one
+  before the call.
 - `request()` and `migrate()` are not granted to `PUBLIC`. They run as the calling
   role, which needs privileges on Lakekeeper's tables.
 

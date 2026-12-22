@@ -316,6 +316,11 @@ mode inside the calling transaction.
   gives it: under `REPEATABLE READ`, the caller's transaction snapshot.
 - A lookup that finds nothing returns its 404 response, and the transaction
   continues.
+- A response to any other method than `GET` and `HEAD` with a status of 400 or above
+  is raised as an error, so that the caller's own writes never commit without the
+  catalog change.
+- The function can be called from `XACT_EVENT_PRE_COMMIT`, under a snapshot that the
+  callback pushes, so that a catalog commit is the last work of a transaction.
 - The constraint triggers Lakekeeper defines on its tables fire before the call
   returns, under the call's settings, rather than at the caller's commit. The
   internal triggers of a deferrable foreign key that the caller's tables hold into
@@ -496,6 +501,7 @@ The six settings take effect at server start.
 tools/fixture/    docker-compose.yaml  upstream.env  populate.sh  generate.sh
 test/fixture/     schema.sql  data.sql  api/*.json  UPSTREAM
 test/             sql/  expected/  helper/pgl_test.sql
+test/native/      at_commit.c
 test/upstream/    run.sh  run-one.sh  skip.txt
 ci/               lint.sh  test.sh  inside.sh  load-db.sh
                   restore-test.sh  restore-inside.sh  canary.sh  check-parity.sh  all.sh
@@ -579,7 +585,11 @@ rolled-back and in a committed transaction, the HTTP workers, a request that
 leaves the caller's settings unchanged, catalog writes that commit and roll back
 with the caller, a 404 response that leaves the transaction usable, a failed
 statement's SQLSTATE reaching the caller, reads at an exported snapshot over HTTP
-and inside the exporting transaction, no task worker while no task is due, a due
+and inside the exporting transaction, table commits over HTTP and through
+`request()`, in a statement and in a commit callback (`test/native/at_commit.c`),
+at `READ COMMITTED` and `REPEATABLE READ`, on top of a commit another session made
+since the transaction's snapshot, a refused table commit that aborts the caller's
+transaction, no task worker while no task is due, a due
 task schedule that becomes a task, no task worker for the queue that
 `ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0` gives no workers, the signal masks of
 the threads the workers start, a task worker started to purge a dropped table's

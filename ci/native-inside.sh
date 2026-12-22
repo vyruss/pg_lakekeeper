@@ -166,6 +166,62 @@ wait "$reader"
 expect 'in-session reads in the exporting transaction' "$(sed -n '3,4p' /tmp/native/out | tr '\n' ' ')" \
     '{"namespaces": [["kept"]]} {"namespaces": [["kept"], ["later"]]} '
 
+echo '--- a table commit and the caller'"'"'s rows commit together, after another session'"'"'s commit ---'
+q -c 'CREATE TABLE app (snapshot bigint)' \
+    -c "CREATE FUNCTION at_commit(text) RETURNS void LANGUAGE c STRICT AS 'at_commit'" >/dev/null
+q -c "SELECT pglakekeeper.request('POST', '$ns', '{\"namespace\": [\"app\"]}')" >/dev/null
+commits=$ns/app/tables/commits
+location=$(q -c "SELECT body->'metadata'->>'location' FROM pglakekeeper.request('POST', '$ns/app/tables',
+    '$(printf '%s' "$table" | sed 's/"t1"/"commits"/')')")
+[ -n "$location" ] || fail 'the table was not created'
+# The commit that appends snapshot `$1` to the table while its current snapshot is `$2`.
+append() {
+    parent=''
+    [ "$2" = null ] || parent="\"parent-snapshot-id\": $2,"
+    echo "{\"requirements\": [{\"type\": \"assert-ref-snapshot-id\", \"ref\": \"main\", \"snapshot-id\": $2}], \"updates\": [
+        {\"action\": \"add-snapshot\", \"snapshot\": {\"snapshot-id\": $1, $parent \"sequence-number\": $1,
+            \"timestamp-ms\": $(date +%s%3N), \"manifest-list\": \"$location/metadata/snap-$1.avro\",
+            \"summary\": {\"operation\": \"append\"}, \"schema-id\": 0}},
+        {\"action\": \"set-snapshot-ref\", \"ref-name\": \"main\", \"type\": \"branch\", \"snapshot-id\": $1}]}"
+}
+commit() { echo "SELECT status FROM pglakekeeper.request('POST', '$commits', '$(append "$1" "$2")')"; }
+# The table's current snapshot, and the snapshots the application table has.
+committed() {
+    echo "$(q -c "SELECT body->'metadata'->>'current-snapshot-id' FROM pglakekeeper.request('GET', '$commits')")" \
+        "$(q -c "SELECT string_agg(snapshot::text, ',' ORDER BY snapshot) FROM app")"
+}
+append 1 null > /tmp/native/append
+expect 'a commit over HTTP' "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' \
+    -d @/tmp/native/append "$api$commits")" 200
+q -c 'BEGIN' -c 'INSERT INTO app VALUES (2)' -c "$(commit 2 1)" -c 'ROLLBACK' >/dev/null
+expect 'after ROLLBACK' "$(committed)" '1 '
+head=1
+rows=''
+for level in 'READ COMMITTED' 'REPEATABLE READ'; do
+    for how in statement callback; do
+        theirs=$((head + 1)) ours=$((head + 2))
+        append "$theirs" "$head" > /tmp/native/append
+        sql=$(commit "$ours" "$theirs")
+        [ "$how" = statement ] || sql="SELECT at_commit(\$sql\$$sql\$sql\$)"
+        {
+            echo "BEGIN ISOLATION LEVEL $level;"
+            echo "INSERT INTO app VALUES ($ours);"
+            echo "\\! curl -s -o /dev/null -X POST -H 'content-type: application/json' -d @/tmp/native/append $api$commits"
+            echo "$sql;"
+            echo 'COMMIT;'
+        } > /tmp/native/session
+        q -f /tmp/native/session >/dev/null
+        head=$ours rows=${rows:+$rows,}$ours
+        expect "a commit in a $how at $level" "$(committed)" "$head $rows"
+    done
+done
+
+echo '--- a write the catalog refuses aborts the caller'"'"'s transaction ---'
+# The commit names a current snapshot that the table no longer has.
+refused=$(q -c 'BEGIN' -c 'INSERT INTO app VALUES (100)' -c "$(commit 100 1)" -c 'COMMIT' 2>&1 || true)
+expect 'the error' "$(printf '%s\n' "$refused" | grep '^ERROR')" 'ERROR:  the catalog refused the request: HTTP 409'
+expect 'after the refused commit' "$(committed)" "$head $rows"
+
 echo '--- no task worker runs while no task is due ---'
 expect 'task workers' "$(task_workers)" 0
 
