@@ -72,9 +72,7 @@ pub extern "C-unwind" fn pglakekeeper_task_main(arg: pg_sys::Datum) {
     // worker starts one only when none runs, but one it started before it was
     // restarted can still run.
     if RUNNING.get().swap(true, Ordering::SeqCst) {
-        // SAFETY: the worker has done nothing to undo.
-        unsafe { pg_sys::proc_exit(0) };
-        return;
+        crate::exit(0);
     }
     // SAFETY: registers a callback that runs when this process exits.
     unsafe { pg_sys::on_shmem_exit(Some(stopped), pg_sys::Datum::from(0)) };
@@ -96,9 +94,9 @@ pub extern "C-unwind" fn pglakekeeper_task_main(arg: pg_sys::Datum) {
             pgrx::error!("the task worker stopped: {e}");
         }
     }
-    // SAFETY: exits as a backend does on SIGTERM, so that a task worker that the
-    // postmaster starts is restarted unless the server is shutting down.
-    unsafe { pg_sys::proc_exit(i32::from(!on_demand)) };
+    // With 1, a task worker that the postmaster starts is restarted unless the server
+    // is shutting down.
+    crate::exit(i32::from(!on_demand));
 }
 
 /// Marks the task worker as stopped when its process exits, however it exits.

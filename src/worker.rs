@@ -120,9 +120,7 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
         let counted = |running| (running < most).then_some(running + 1);
         // One too many: asked for again after `ASK_AGAIN`, while this one was starting.
         if RUNNING.get().fetch_update(Ordering::SeqCst, Ordering::SeqCst, counted).is_err() {
-            // SAFETY: the worker has done nothing to undo.
-            unsafe { pg_sys::proc_exit(0) };
-            return;
+            crate::exit(0);
         }
     } else {
         RUNNING.get().fetch_add(1, Ordering::SeqCst);
@@ -134,10 +132,8 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
     BackgroundWorker::connect_worker_to_spi(database.as_deref(), role.as_deref());
     crate::log_to_server();
     let Some(schema) = wait_for_catalog() else {
-        // SAFETY: exits as a backend does on SIGTERM, so that the worker is
-        // restarted unless the server is shutting down.
-        unsafe { pg_sys::proc_exit(1) };
-        return;
+        // The worker is restarted unless the server is shutting down.
+        crate::exit(1);
     };
     let runtime = crate::runtime().unwrap_or_else(|e| pgrx::error!("cannot start the runtime: {e}"));
     let api = runtime
@@ -184,9 +180,8 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
     if let Err(e) = result {
         pgrx::error!("the HTTP server stopped: {e}");
     }
-    // SAFETY: exits as a backend does on SIGTERM, so that the first worker is
-    // restarted unless the server is shutting down.
-    unsafe { pg_sys::proc_exit(i32::from(!extra)) };
+    // With 1, the first worker is restarted unless the server is shutting down.
+    crate::exit(i32::from(!extra));
 }
 
 /// Takes this worker out of the counts of HTTP workers when its process exits,

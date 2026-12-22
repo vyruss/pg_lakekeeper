@@ -138,6 +138,15 @@ fn worker_idle_exit() -> Duration {
     Duration::from_secs(WORKER_IDLE_EXIT.get().unsigned_abs().into())
 }
 
+/// Ends the process as a backend ends, running its exit callbacks. pgrx declares
+/// `proc_exit` as returning for some majors only.
+#[allow(unreachable_code)]
+fn exit(code: i32) -> ! {
+    // SAFETY: on the process's main thread.
+    unsafe { pg_sys::proc_exit(code) };
+    unreachable!()
+}
+
 /// How long a worker that the postmaster starts waits after it stopped before it
 /// is restarted.
 const RESTART: Duration = Duration::from_secs(5);
