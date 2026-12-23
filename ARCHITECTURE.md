@@ -509,6 +509,7 @@ tools/fixture/    docker-compose.yaml  upstream.env  populate.sh  generate.sh
 test/fixture/     schema.sql  data.sql  api/*.json  UPSTREAM
 test/             sql/  expected/  helper/pgl_test.sql
 test/native/      at_commit.c
+test/client/      test_request.py
 test/upstream/    run.sh  run-one.sh  skip.txt
 ci/               lint.sh  test.sh  inside.sh  load-db.sh
                   restore-test.sh  restore-inside.sh  canary.sh  check-parity.sh  all.sh
@@ -620,7 +621,14 @@ an OpenFGA server, and an OpenID Connect provider that serves a key the script
 generates, and runs `ci/openfga-inside.sh` with tokens for two users signed with
 that key. It covers the authorization model `migrate()` writes, a request without
 a token refused, the user who bootstraps the server allowed to create a role and
-another user refused, over HTTP and through `request()`.
+another user refused, over HTTP and through `request()`. Then an Iceberg client uses
+the same server, logged in as the first user, with an S3 store. `ci/Dockerfile.client`
+builds its image from Lakekeeper's own Python tests in the submodule, and the script
+runs their PyIceberg suite, which creates, writes, reads and drops tables with remote
+signing and with temporary credentials. `test/client/test_request.py` runs beside it:
+PyIceberg writes data files, `request()` commits them in a transaction that also writes
+an application's row, and PyIceberg reads the table over HTTP. After a rollback it finds
+neither the data nor the row, and after a commit both.
 
 `ci/upstream-test.sh <major>` runs the unit tests of `sqlx-spi`, which cover the
 binary formats and the error classification, and Lakekeeper's own database tests
