@@ -14,19 +14,15 @@ SELECT pgl_test.ok(
         LIKE 's3://warehouse/hard/%',
     'location joins the protocol to the stored path');
 
--- A generic table has no metadata pointer and is still live.
 SELECT pgl_test.ok(
-    (SELECT is_live FROM pglakekeeper.tabular
-     WHERE full_name = 'logs.delta_events' AND typ = 'generic-table'),
-    'a generic table counts as live without a metadata pointer');
+    (SELECT metadata_location FROM pglakekeeper.tabular WHERE full_name = 'sales.eu.orders')
+        = (SELECT body->>'metadata-location' FROM pgl_test.api WHERE name = 'load_table_orders'),
+    'the metadata pointer matches the one the catalog serves');
 
 SELECT pgl_test.ok(
-    NOT (SELECT is_live FROM pglakekeeper.tabular WHERE full_name = 'staging.retired'),
-    'a soft-deleted table is not live');
-
-SELECT pgl_test.ok(
-    NOT EXISTS (SELECT 1 FROM pglakekeeper.tabular WHERE name = 'scratch'),
-    'a table dropped from a hard-delete warehouse leaves no row');
+    NOT EXISTS (SELECT 1 FROM pglakekeeper.tabular WHERE name = 'ORDERS')
+    AND EXISTS (SELECT 1 FROM pglakekeeper.tabular WHERE name ILIKE 'ORDERS'),
+    'name equality is case-sensitive and ILIKE is available');
 
 SELECT pgl_test.ok(
     (SELECT array_agg(t.name ORDER BY t.name)

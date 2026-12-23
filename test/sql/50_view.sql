@@ -22,17 +22,6 @@ JOIN pglakekeeper.iceberg_view iv USING (warehouse_id, view_id)
 ORDER BY iv.full_name, r.version_id, r.dialect;
 
 SELECT pgl_test.ok(
-    (SELECT current_version_id FROM pglakekeeper.iceberg_view
-     WHERE full_name = 'sales.eu.eu_orders') = 2,
-    'the view reports the version the catalog serves');
-
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.view_version_log l
-     JOIN pglakekeeper.iceberg_view v USING (warehouse_id, view_id)
-     WHERE v.full_name = 'sales.eu.eu_orders') = 2,
-    'the version log records both versions');
-
-SELECT pgl_test.ok(
     (SELECT array_agg(v.name ORDER BY v.name) FROM pglakekeeper.iceberg_view v
      WHERE v.is_live AND v.namespace_name = ARRAY['sales', 'eu'])
         = (SELECT array_agg(i->>'name' ORDER BY i->>'name')

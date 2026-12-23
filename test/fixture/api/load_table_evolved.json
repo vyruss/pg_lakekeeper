@@ -8,40 +8,40 @@
     "last-column-id": 20,
     "last-partition-id": 1003,
     "last-sequence-number": 3,
-    "last-updated-ms": 1791453465556,
-    "location": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e",
+    "last-updated-ms": 1797120657058,
+    "location": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb",
     "metadata-log": [
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00000-01a11af2-8b26-7093-816a-18469ec6d984.gz.metadata.json",
-        "timestamp-ms": 1791453465382
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00000-01a26cbd-05ef-72ef-a5d0-49b0df1fffac.gz.metadata.json",
+        "timestamp-ms": 1797120656880
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00001-01a11af2-8b4c-74d3-be4f-2b0459265103.gz.metadata.json",
-        "timestamp-ms": 1791453465000
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00001-01a26cbd-0619-7327-8899-d81922d517b8.gz.metadata.json",
+        "timestamp-ms": 1797120656921
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00002-01a11af2-8b5e-72f1-a1aa-fd8193d259f1.gz.metadata.json",
-        "timestamp-ms": 1791453465437
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00002-01a26cbd-062b-702d-9b71-4bb8ac73769a.gz.metadata.json",
+        "timestamp-ms": 1797120656939
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00003-01a11af2-8b72-7e32-ad6f-7755a0f26472.gz.metadata.json",
-        "timestamp-ms": 1791453465458
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00003-01a26cbd-0641-7731-a219-6d8005bac40e.gz.metadata.json",
+        "timestamp-ms": 1797120656961
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00004-01a11af2-8b86-73c1-8aca-0d09d3acf5e4.gz.metadata.json",
-        "timestamp-ms": 1791453465478
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00004-01a26cbd-0656-7184-975d-9d96eab5583e.gz.metadata.json",
+        "timestamp-ms": 1797120656982
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00005-01a11af2-8b9a-7593-8280-ebc886b6fce7.gz.metadata.json",
-        "timestamp-ms": 1791453466000
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00005-01a26cbd-0668-7250-b53f-da24b64c265e.gz.metadata.json",
+        "timestamp-ms": 1797120657000
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00006-01a11af2-8bb0-7373-9a22-f3d3da310faa.gz.metadata.json",
-        "timestamp-ms": 1791453467000
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00006-01a26cbd-067b-7497-ac6a-c1642b4ffdbf.gz.metadata.json",
+        "timestamp-ms": 1797120657019
       },
       {
-        "metadata-file": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00007-01a11af2-8bc1-7d52-ad7d-07093c02ec46.gz.metadata.json",
-        "timestamp-ms": 1791453465537
+        "metadata-file": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00007-01a26cbd-068e-775a-b784-e1b18d68bc50.gz.metadata.json",
+        "timestamp-ms": 1797120657038
       }
     ],
     "next-row-id": 140,
@@ -92,6 +92,123 @@
       }
     },
     "schemas": [
+      {
+        "fields": [
+          {
+            "id": 1,
+            "name": "id",
+            "required": true,
+            "type": "long"
+          },
+          {
+            "id": 2,
+            "name": "sku",
+            "required": true,
+            "type": "string"
+          },
+          {
+            "id": 3,
+            "name": "sold_at",
+            "required": true,
+            "type": "timestamp"
+          },
+          {
+            "id": 4,
+            "name": "sold_on",
+            "required": false,
+            "type": "date"
+          },
+          {
+            "id": 5,
+            "name": "opened_at",
+            "required": false,
+            "type": "time"
+          },
+          {
+            "id": 6,
+            "name": "ratio",
+            "required": false,
+            "type": "float"
+          },
+          {
+            "id": 7,
+            "name": "qty",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "id": 8,
+            "name": "flag",
+            "required": false,
+            "type": "boolean"
+          },
+          {
+            "id": 9,
+            "name": "digest",
+            "required": false,
+            "type": "fixed[16]"
+          },
+          {
+            "id": 10,
+            "name": "legacy_note",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "id": 11,
+            "name": "lines",
+            "required": false,
+            "type": {
+              "element": {
+                "fields": [
+                  {
+                    "id": 14,
+                    "name": "line_no",
+                    "required": true,
+                    "type": "int"
+                  },
+                  {
+                    "doc": "Free text",
+                    "id": 15,
+                    "name": "note",
+                    "required": false,
+                    "type": "string"
+                  }
+                ],
+                "type": "struct"
+              },
+              "element-id": 13,
+              "element-required": false,
+              "type": "list"
+            }
+          },
+          {
+            "id": 12,
+            "name": "attrs",
+            "required": false,
+            "type": {
+              "key": "string",
+              "key-id": 16,
+              "type": "map",
+              "value": {
+                "fields": [
+                  {
+                    "id": 18,
+                    "name": "v",
+                    "required": false,
+                    "type": "double"
+                  }
+                ],
+                "type": "struct"
+              },
+              "value-id": 17,
+              "value-required": false
+            }
+          }
+        ],
+        "schema-id": 0,
+        "type": "struct"
+      },
       {
         "fields": [
           {
@@ -218,156 +335,19 @@
         ],
         "schema-id": 1,
         "type": "struct"
-      },
-      {
-        "fields": [
-          {
-            "id": 1,
-            "name": "id",
-            "required": true,
-            "type": "long"
-          },
-          {
-            "id": 2,
-            "name": "sku",
-            "required": true,
-            "type": "string"
-          },
-          {
-            "id": 3,
-            "name": "sold_at",
-            "required": true,
-            "type": "timestamp"
-          },
-          {
-            "id": 4,
-            "name": "sold_on",
-            "required": false,
-            "type": "date"
-          },
-          {
-            "id": 5,
-            "name": "opened_at",
-            "required": false,
-            "type": "time"
-          },
-          {
-            "id": 6,
-            "name": "ratio",
-            "required": false,
-            "type": "float"
-          },
-          {
-            "id": 7,
-            "name": "qty",
-            "required": false,
-            "type": "int"
-          },
-          {
-            "id": 8,
-            "name": "flag",
-            "required": false,
-            "type": "boolean"
-          },
-          {
-            "id": 9,
-            "name": "digest",
-            "required": false,
-            "type": "fixed[16]"
-          },
-          {
-            "id": 10,
-            "name": "legacy_note",
-            "required": false,
-            "type": "string"
-          },
-          {
-            "id": 11,
-            "name": "lines",
-            "required": false,
-            "type": {
-              "element": {
-                "fields": [
-                  {
-                    "id": 14,
-                    "name": "line_no",
-                    "required": true,
-                    "type": "int"
-                  },
-                  {
-                    "doc": "Free text",
-                    "id": 15,
-                    "name": "note",
-                    "required": false,
-                    "type": "string"
-                  }
-                ],
-                "type": "struct"
-              },
-              "element-id": 13,
-              "element-required": false,
-              "type": "list"
-            }
-          },
-          {
-            "id": 12,
-            "name": "attrs",
-            "required": false,
-            "type": {
-              "key": "string",
-              "key-id": 16,
-              "type": "map",
-              "value": {
-                "fields": [
-                  {
-                    "id": 18,
-                    "name": "v",
-                    "required": false,
-                    "type": "double"
-                  }
-                ],
-                "type": "struct"
-              },
-              "value-id": 17,
-              "value-required": false
-            }
-          }
-        ],
-        "schema-id": 0,
-        "type": "struct"
       }
     ],
     "snapshot-log": [
       {
         "snapshot-id": 5002,
-        "timestamp-ms": 1791453466000
+        "timestamp-ms": 1797120657000
       },
       {
         "snapshot-id": 5003,
-        "timestamp-ms": 1791453467000
+        "timestamp-ms": 1797120658000
       }
     ],
     "snapshots": [
-      {
-        "added-rows": 0,
-        "first-row-id": 140,
-        "manifest-list": "s3://warehouse/hard/sales/eu/evolved/metadata/snap-5003.avro",
-        "parent-snapshot-id": 5002,
-        "schema-id": 1,
-        "sequence-number": 3,
-        "snapshot-id": 5003,
-        "summary": {
-          "added-delete-files": "1",
-          "added-position-deletes": "5",
-          "deleted-records": "5",
-          "operation": "delete",
-          "total-data-files": "5",
-          "total-delete-files": "1",
-          "total-files-size": "5376",
-          "total-records": "110"
-        },
-        "timestamp-ms": 1791453467000
-      },
       {
         "added-rows": 40,
         "first-row-id": 100,
@@ -389,21 +369,30 @@
           "total-files-size": "5120",
           "total-records": "115"
         },
-        "timestamp-ms": 1791453466000
+        "timestamp-ms": 1797120657000
+      },
+      {
+        "added-rows": 0,
+        "first-row-id": 140,
+        "manifest-list": "s3://warehouse/hard/sales/eu/evolved/metadata/snap-5003.avro",
+        "parent-snapshot-id": 5002,
+        "schema-id": 1,
+        "sequence-number": 3,
+        "snapshot-id": 5003,
+        "summary": {
+          "added-delete-files": "1",
+          "added-position-deletes": "5",
+          "deleted-records": "5",
+          "operation": "delete",
+          "total-data-files": "5",
+          "total-delete-files": "1",
+          "total-files-size": "5376",
+          "total-records": "110"
+        },
+        "timestamp-ms": 1797120658000
       }
     ],
     "sort-orders": [
-      {
-        "fields": [
-          {
-            "direction": "asc",
-            "null-order": "nulls-first",
-            "source-id": 1,
-            "transform": "identity"
-          }
-        ],
-        "order-id": 1
-      },
       {
         "fields": [
           {
@@ -420,9 +409,20 @@
           }
         ],
         "order-id": 2
+      },
+      {
+        "fields": [
+          {
+            "direction": "asc",
+            "null-order": "nulls-first",
+            "source-id": 1,
+            "transform": "identity"
+          }
+        ],
+        "order-id": 1
       }
     ],
-    "table-uuid": "01a11af2-8b26-7093-816a-1831c4bc4b7e"
+    "table-uuid": "01a26cbd-05ef-72ef-a5d0-49af99f687bb"
   },
-  "metadata-location": "s3://warehouse/hard/01a11af2-8b26-7093-816a-1831c4bc4b7e/metadata/00008-01a11af2-8bd4-7693-bc93-e7ab6c3bbcc5.gz.metadata.json"
+  "metadata-location": "s3://warehouse/hard/01a26cbd-05ef-72ef-a5d0-49af99f687bb/metadata/00008-01a26cbd-06a3-7594-a2c5-3d9af5cbafa6.gz.metadata.json"
 }

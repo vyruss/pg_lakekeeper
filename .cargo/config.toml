@@ -1,0 +1,4 @@
+# `tracing_unstable` and `tokio_unstable` are the flags upstream builds with.
+[build]
+rustflags = ["--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]
+rustdocflags = ["--cfg", "tracing_unstable", "--cfg", "tokio_unstable"]

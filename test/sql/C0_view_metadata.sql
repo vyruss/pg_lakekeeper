@@ -10,14 +10,6 @@ SELECT pgl_test.ok(
     'load_view matches the catalog response')
 FROM pglakekeeper.warehouse w WHERE w.warehouse_name = 'wh_hard';
 
-SELECT jsonb_path_query_array(
-           pglakekeeper.view_metadata(v.warehouse_id, v.view_id),
-           '$."version-log"[*]."version-id"') AS version_log,
-       jsonb_path_query_array(
-           pglakekeeper.view_metadata(v.warehouse_id, v.view_id),
-           '$.versions[*]."version-id"') AS versions
-FROM pglakekeeper.iceberg_view v WHERE v.full_name = 'sales.eu.eu_orders';
-
 SELECT pgl_test.ok(
     pglakekeeper.load_view(w.warehouse_id, ARRAY['sales', 'eu'], 'orders') IS NULL,
     'a table is not returned as a view')

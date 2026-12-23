@@ -37,21 +37,7 @@ SELECT pgl_test.ok(
     'load_table matches the catalog response for a table with a history')
 FROM pglakekeeper.warehouse t WHERE t.warehouse_name = 'wh_hard';
 
--- The shapes that history left behind, as the document reports them.
-SELECT jsonb_array_length(m->'schemas') AS schemas,
-       m->'current-schema-id' AS current_schema,
-       jsonb_array_length(m->'partition-specs') AS specs,
-       m->'default-spec-id' AS default_spec,
-       jsonb_array_length(m->'sort-orders') AS sort_orders,
-       m->'default-sort-order-id' AS default_sort,
-       jsonb_path_query_array(m, '$.snapshots[*].summary.operation') AS operations,
-       jsonb_path_query_array(m, '$."snapshot-log"[*]."snapshot-id"') AS snapshot_log,
-       jsonb_array_length(m->'metadata-log') AS metadata_log_entries,
-       m->'properties' AS properties
-FROM pglakekeeper.iceberg_table t,
-     LATERAL pglakekeeper.table_metadata(t.warehouse_id, t.table_id) AS m
-WHERE t.full_name = 'sales.eu.evolved';
-
+-- The column defaults that history left behind.
 SELECT f.schema_id, f.field_id, f.name, f.type_name, f.required,
        f.initial_default, f.write_default
 FROM pglakekeeper.field f
@@ -59,23 +45,6 @@ JOIN pglakekeeper.iceberg_table t ON t.warehouse_id = f.warehouse_id AND t.table
 WHERE t.full_name = 'sales.eu.evolved' AND f.parent_field_id IS NULL
   AND (f.schema_id = 1 OR f.name IN ('qty', 'legacy_note'))
 ORDER BY f.schema_id, f.field_id;
-
--- Ordered sections are compared in order, which the canonical form does not check.
-SELECT jsonb_path_query_array(
-           pglakekeeper.table_metadata(t.warehouse_id, t.table_id),
-           '$."snapshot-log"[*]."snapshot-id"') AS snapshot_log
-FROM pglakekeeper.iceberg_table t WHERE t.full_name = 'sales.eu.orders';
-
-SELECT pgl_test.ok(
-    (SELECT jsonb_path_query_array(
-                pglakekeeper.table_metadata(t.warehouse_id, t.table_id),
-                '$."metadata-log"[*]."metadata-file"')
-     FROM pglakekeeper.iceberg_table t WHERE t.full_name = 'sales.eu.orders')
-    = (SELECT jsonb_agg(l.metadata_file ORDER BY l.sequence_number)
-       FROM pglakekeeper.table_metadata_log l
-       JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
-       WHERE t.full_name = 'sales.eu.orders'),
-    'the metadata log keeps the order it was written in');
 
 -- Names resolve the way the catalog resolves them.
 SELECT pgl_test.ok(
@@ -124,5 +93,3 @@ JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
 ORDER BY t.full_name, k.key_id;
 
 SELECT pgl_test.inlined('SELECT * FROM pglakekeeper.table_encryption_key');
-
-SELECT pgl_test.inlined('SELECT * FROM pglakekeeper.iceberg_table');

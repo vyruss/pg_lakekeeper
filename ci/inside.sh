@@ -4,10 +4,12 @@
 set -eu
 
 export PGUSER=postgres
-cp -r /src /work
+cp -a /src /work
 cd /work
 
-make
+# Under a lock: cargo writes the library of every major to the same file, and
+# another run may be building one.
+flock /target make
 make install
 
 echo '--- installs into a database Lakekeeper has never touched ---'

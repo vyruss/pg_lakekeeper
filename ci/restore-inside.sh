@@ -5,10 +5,10 @@
 set -eu
 
 export PGUSER=postgres
-cp -r /src /work
+cp -a /src /work
 cd /work
 
-make
+flock /target make
 make install
 
 ci/load-db.sh pgl_source

@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict BejajNfSJw6IzSz5eBaentfUlZRvlnbYp8M2xFggVkBs4BequcySsItyk77ZrC1
+\restrict JTcaH3HeAvh7aobCSJd6l9l2T3bhuPRM6ySSo0IX8QzrFuKcCRTP5TVQcKGQlVX
 
 -- Dumped from database version 15.19 (Debian 15.19-1.pgdg13+2)
 -- Dumped by pg_dump version 15.19 (Debian 15.19-1.pgdg13+2)
@@ -614,6 +614,18 @@ $$;
 
 
 --
+-- Name: lakekeeper_record_cache_change("text", "text"[]); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION "public"."lakekeeper_record_cache_change"("p_domain" "text", "p_keys" "text"[]) RETURNS "void"
+    LANGUAGE "sql"
+    AS $$
+    insert into cache_change_log (domain, keys)
+    values (p_domain, p_keys)
+$$;
+
+
+--
 -- Name: prohibit_updates_of_metadata_blob(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -672,6 +684,17 @@ BEGIN
     RETURN NEW;
 END;
 $$;
+
+
+--
+-- Name: task_schedule_id("text", "uuid", "text", "text"); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION "public"."task_schedule_id"("project_id" "text", "warehouse_id" "uuid", "queue_name" "text", "schedule_key" "text") RETURNS "uuid"
+    LANGUAGE "sql" IMMUTABLE PARALLEL SAFE
+    BEGIN ATOMIC
+ SELECT "public"."uuid_generate_v5"('0b6f5d0e-3c1a-4f4e-9a57-4f2b8c9d1e60'::"uuid", (((((((((((("octet_length"("project_id"))::"text" || ':'::"text") || "project_id") || ("octet_length"(COALESCE(("warehouse_id")::"text", ''::"text")))::"text") || ':'::"text") || COALESCE(("warehouse_id")::"text", ''::"text")) || ("octet_length"("queue_name"))::"text") || ':'::"text") || "queue_name") || ("octet_length"("schedule_key"))::"text") || ':'::"text") || "schedule_key")) AS "uuid_generate_v5";
+END;
 
 
 --
@@ -909,6 +932,34 @@ CREATE VIEW "public"."active_views" AS
 
 
 --
+-- Name: cache_change_log; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE "public"."cache_change_log" (
+    "id" bigint NOT NULL,
+    "xid" "xid8" DEFAULT "pg_current_xact_id"() NOT NULL,
+    "domain" "text" NOT NULL,
+    "keys" "text"[] NOT NULL,
+    "changed_at" timestamp with time zone DEFAULT "clock_timestamp"() NOT NULL
+)
+WITH ("vacuum_truncate"='false', "autovacuum_vacuum_scale_factor"='0', "autovacuum_vacuum_threshold"='5000', "autovacuum_vacuum_insert_scale_factor"='0', "autovacuum_vacuum_insert_threshold"='10000', "autovacuum_analyze_scale_factor"='0', "autovacuum_analyze_threshold"='5000');
+
+
+--
+-- Name: cache_change_log_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+ALTER TABLE "public"."cache_change_log" ALTER COLUMN "id" ADD GENERATED ALWAYS AS IDENTITY (
+    SEQUENCE NAME "public"."cache_change_log_id_seq"
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1
+);
+
+
+--
 -- Name: current_view_metadata_version; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -929,7 +980,7 @@ CREATE TABLE "public"."endpoint_statistics" (
     "endpoint_statistics_id" "uuid" DEFAULT "public"."uuid_generate_v1mc"() NOT NULL,
     "warehouse_id" "uuid",
     "project_id" "text" NOT NULL,
-    "matched_path" "public"."api_endpoints" NOT NULL,
+    "matched_path" "text" NOT NULL COLLATE "pg_catalog"."C",
     "status_code" integer NOT NULL,
     "count" bigint DEFAULT 0 NOT NULL,
     "timestamp" timestamp with time zone DEFAULT "public"."get_stats_date_default"() NOT NULL,
@@ -1003,10 +1054,9 @@ CREATE TABLE "public"."grant_assignment" (
 CREATE TABLE "public"."idempotency_record" (
     "idempotency_key" "uuid" NOT NULL,
     "warehouse_id" "uuid" NOT NULL,
-    "operation" "public"."api_endpoints" NOT NULL,
+    "operation" "text" NOT NULL,
     "http_status" integer NOT NULL,
-    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
-    CONSTRAINT "idempotency_operation_check" CHECK ((("operation")::"text" = ANY (ARRAY['catalog-v1-create-namespace'::"text", 'catalog-v1-update-namespace-properties'::"text", 'catalog-v1-drop-namespace'::"text", 'catalog-v1-create-table'::"text", 'catalog-v1-update-table'::"text", 'catalog-v1-drop-table'::"text", 'catalog-v1-rename-table'::"text", 'catalog-v1-register-table'::"text", 'catalog-v1-create-view'::"text", 'catalog-v1-replace-view'::"text", 'catalog-v1-drop-view'::"text", 'catalog-v1-rename-view'::"text", 'catalog-v1-commit-transaction'::"text", 'generic-table-v1-create-generic-table'::"text", 'generic-table-v1-drop-generic-table'::"text", 'generic-table-v1-rename-generic-table'::"text"])))
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL
 );
 
 
@@ -1502,9 +1552,10 @@ CREATE TABLE "public"."task" (
     "entity_name" "text"[] COLLATE "public"."case_insensitive",
     "entity_type" "public"."entity_type" NOT NULL,
     "project_id" "text" NOT NULL,
-    CONSTRAINT "task_entity_check" CHECK (((("entity_type" = ANY (ARRAY['project'::"public"."entity_type", 'warehouse'::"public"."entity_type"])) AND ("entity_id" IS NULL) AND ("entity_name" IS NULL)) OR (("entity_type" = ANY (ARRAY['table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("entity_id" IS NOT NULL) AND ("entity_name" IS NOT NULL)))),
+    "resource_demand" bigint,
     CONSTRAINT "task_warehouse_id_check" CHECK (((("entity_type" = 'project'::"public"."entity_type") AND ("warehouse_id" IS NULL)) OR (("entity_type" = ANY (ARRAY['warehouse'::"public"."entity_type", 'table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("warehouse_id" IS NOT NULL))))
-);
+)
+WITH ("fillfactor"='70');
 
 
 --
@@ -1548,8 +1599,33 @@ CREATE TABLE "public"."task_log" (
     "entity_name" "text"[] COLLATE "public"."case_insensitive",
     "entity_type" "public"."entity_type" NOT NULL,
     "project_id" "text" NOT NULL,
-    CONSTRAINT "task_log_entity_check" CHECK (((("entity_type" = ANY (ARRAY['project'::"public"."entity_type", 'warehouse'::"public"."entity_type"])) AND ("entity_id" IS NULL) AND ("entity_name" IS NULL)) OR (("entity_type" = ANY (ARRAY['table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("entity_id" IS NOT NULL) AND ("entity_name" IS NOT NULL)))),
+    "resource_demand" bigint,
     CONSTRAINT "task_log_warehouse_id_check" CHECK (((("entity_type" = 'project'::"public"."entity_type") AND ("warehouse_id" IS NULL)) OR (("entity_type" = ANY (ARRAY['warehouse'::"public"."entity_type", 'table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("warehouse_id" IS NOT NULL))))
+);
+
+
+--
+-- Name: task_schedule; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE "public"."task_schedule" (
+    "schedule_id" "uuid" NOT NULL,
+    "project_id" "text" NOT NULL,
+    "warehouse_id" "uuid",
+    "queue_name" "text" NOT NULL,
+    "schedule_key" "text" NOT NULL,
+    "interval_seconds" bigint NOT NULL,
+    "anchor" timestamp with time zone NOT NULL,
+    "payload" "jsonb" NOT NULL,
+    "enabled" boolean DEFAULT true NOT NULL,
+    "next_run_at" timestamp with time zone NOT NULL,
+    "missed_runs" bigint DEFAULT 0 NOT NULL,
+    "spec_version" smallint DEFAULT 1 NOT NULL,
+    "created_at" timestamp with time zone DEFAULT "now"() NOT NULL,
+    "updated_at" timestamp with time zone,
+    CONSTRAINT "task_schedule_id_check" CHECK (("schedule_id" = "public"."task_schedule_id"("project_id", "warehouse_id", "queue_name", "schedule_key"))),
+    CONSTRAINT "task_schedule_interval_check" CHECK ((("interval_seconds" >= 60) AND ("interval_seconds" <= '3153600000'::bigint))),
+    CONSTRAINT "task_schedule_key_check" CHECK ((("length"("schedule_key") >= 1) AND ("length"("schedule_key") <= 512)))
 );
 
 
@@ -1707,6 +1783,14 @@ ALTER TABLE ONLY "public"."table_snapshot_log" ALTER COLUMN "sequence_number" SE
 
 ALTER TABLE ONLY "public"."_sqlx_migrations"
     ADD CONSTRAINT "_sqlx_migrations_pkey" PRIMARY KEY ("version");
+
+
+--
+-- Name: cache_change_log cache_change_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY "public"."cache_change_log"
+    ADD CONSTRAINT "cache_change_log_pkey" PRIMARY KEY ("xid", "id");
 
 
 --
@@ -2038,11 +2122,35 @@ ALTER TABLE ONLY "public"."task_config"
 
 
 --
+-- Name: task task_entity_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE "public"."task"
+    ADD CONSTRAINT "task_entity_check" CHECK (((("entity_type" = ANY (ARRAY['project'::"public"."entity_type", 'warehouse'::"public"."entity_type"])) AND ("entity_name" IS NULL)) OR (("entity_type" = ANY (ARRAY['table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("entity_id" IS NOT NULL) AND ("entity_name" IS NOT NULL)))) NOT VALID;
+
+
+--
+-- Name: task_log task_log_entity_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE "public"."task_log"
+    ADD CONSTRAINT "task_log_entity_check" CHECK (((("entity_type" = ANY (ARRAY['project'::"public"."entity_type", 'warehouse'::"public"."entity_type"])) AND ("entity_name" IS NULL)) OR (("entity_type" = ANY (ARRAY['table'::"public"."entity_type", 'view'::"public"."entity_type", 'generic-table'::"public"."entity_type"])) AND ("entity_id" IS NOT NULL) AND ("entity_name" IS NOT NULL)))) NOT VALID;
+
+
+--
 -- Name: task_log task_log_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY "public"."task_log"
     ADD CONSTRAINT "task_log_pkey" PRIMARY KEY ("task_id", "attempt");
+
+
+--
+-- Name: task_log task_log_resource_demand_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE "public"."task_log"
+    ADD CONSTRAINT "task_log_resource_demand_check" CHECK (("resource_demand" >= 0)) NOT VALID;
 
 
 --
@@ -2059,6 +2167,22 @@ ALTER TABLE ONLY "public"."task"
 
 ALTER TABLE ONLY "public"."task"
     ADD CONSTRAINT "task_project_warehouse_id_entity_type_entity_id_queue_name_key" UNIQUE NULLS NOT DISTINCT ("project_id", "warehouse_id", "entity_type", "entity_id", "queue_name");
+
+
+--
+-- Name: task task_resource_demand_check; Type: CHECK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE "public"."task"
+    ADD CONSTRAINT "task_resource_demand_check" CHECK (("resource_demand" >= 0)) NOT VALID;
+
+
+--
+-- Name: task_schedule task_schedule_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY "public"."task_schedule"
+    ADD CONSTRAINT "task_schedule_pkey" PRIMARY KEY ("schedule_id");
 
 
 --
@@ -2187,6 +2311,13 @@ ALTER TABLE ONLY "public"."warehouse_statistics_history"
 
 ALTER TABLE ONLY "public"."warehouse_statistics"
     ADD CONSTRAINT "warehouse_statistics_pkey" PRIMARY KEY ("warehouse_id");
+
+
+--
+-- Name: cache_change_log_changed_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "cache_change_log_changed_at" ON "public"."cache_change_log" USING "btree" ("changed_at");
 
 
 --
@@ -2407,6 +2538,20 @@ CREATE INDEX "tag_tabular_idx" ON "public"."tag" USING "btree" ("warehouse_id", 
 
 
 --
+-- Name: task_entity_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_entity_id_idx" ON "public"."task" USING "btree" ("entity_id") WHERE ("entity_id" IS NOT NULL);
+
+
+--
+-- Name: task_log_parent_task_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_log_parent_task_id_idx" ON "public"."task_log" USING "btree" ("parent_task_id") WHERE ("parent_task_id" IS NOT NULL);
+
+
+--
 -- Name: task_log_warehouse_created_at_id_attempt_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2425,6 +2570,13 @@ CREATE INDEX "task_log_warehouse_id_entity_type_entity_id_idx" ON "public"."task
 --
 
 CREATE INDEX "task_log_warehouse_queue_created_at_idx" ON "public"."task_log" USING "btree" ("warehouse_id", "queue_name", "task_created_at" DESC);
+
+
+--
+-- Name: task_parent_task_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_parent_task_id_idx" ON "public"."task" USING "btree" ("parent_task_id") WHERE ("parent_task_id" IS NOT NULL);
 
 
 --
@@ -2452,7 +2604,28 @@ CREATE INDEX "task_project_warehouse_queue_created_at_idx" ON "public"."task" US
 -- Name: task_queue_name_status_idx; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX "task_queue_name_status_idx" ON "public"."task" USING "btree" ("queue_name", "status", "scheduled_for");
+CREATE INDEX "task_queue_name_status_idx" ON "public"."task" USING "btree" ("queue_name", "status", "scheduled_for", "task_id", COALESCE("resource_demand", (0)::bigint)) INCLUDE ("resource_demand");
+
+
+--
+-- Name: task_schedule_due_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_schedule_due_idx" ON "public"."task_schedule" USING "btree" ("next_run_at") WHERE "enabled";
+
+
+--
+-- Name: task_schedule_scope_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_schedule_scope_idx" ON "public"."task_schedule" USING "btree" ("project_id", "warehouse_id", "queue_name", "schedule_key");
+
+
+--
+-- Name: task_schedule_warehouse_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX "task_schedule_warehouse_idx" ON "public"."task_schedule" USING "btree" ("warehouse_id") WHERE ("warehouse_id" IS NOT NULL);
 
 
 --
@@ -2516,6 +2689,13 @@ CREATE INDEX "warehouse_project_id_name" ON "public"."warehouse" USING "btree" (
 --
 
 CREATE INDEX "warehouse_status_idx" ON "public"."warehouse" USING "btree" ("status");
+
+
+--
+-- Name: warehouse_warehouse_id_project_id_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX "warehouse_warehouse_id_project_id_idx" ON "public"."warehouse" USING "btree" ("warehouse_id", "project_id");
 
 
 --
@@ -2705,6 +2885,13 @@ CREATE TRIGGER "set_updated_at" BEFORE UPDATE ON "public"."task" FOR EACH ROW WH
 --
 
 CREATE TRIGGER "set_updated_at" BEFORE UPDATE ON "public"."task_config" FOR EACH ROW WHEN (("old".* IS DISTINCT FROM "new".*)) EXECUTE FUNCTION "public"."set_updated_at"();
+
+
+--
+-- Name: task_schedule set_updated_at; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER "set_updated_at" BEFORE UPDATE ON "public"."task_schedule" FOR EACH ROW WHEN (("old".* IS DISTINCT FROM "new".*)) EXECUTE FUNCTION "public"."set_updated_at"();
 
 
 --
@@ -3123,6 +3310,14 @@ ALTER TABLE ONLY "public"."table_snapshot_log"
 
 
 --
+-- Name: table_snapshot table_snapshot_table_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY "public"."table_snapshot"
+    ADD CONSTRAINT "table_snapshot_table_id_fkey" FOREIGN KEY ("warehouse_id", "table_id") REFERENCES "public"."table"("warehouse_id", "table_id") ON DELETE CASCADE;
+
+
+--
 -- Name: table_snapshot table_snapshot_table_id_schema_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3283,6 +3478,22 @@ ALTER TABLE ONLY "public"."task"
 
 
 --
+-- Name: task_schedule task_schedule_project_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY "public"."task_schedule"
+    ADD CONSTRAINT "task_schedule_project_id_fkey" FOREIGN KEY ("project_id") REFERENCES "public"."project"("project_id") ON DELETE CASCADE;
+
+
+--
+-- Name: task_schedule task_schedule_warehouse_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY "public"."task_schedule"
+    ADD CONSTRAINT "task_schedule_warehouse_fk" FOREIGN KEY ("warehouse_id", "project_id") REFERENCES "public"."warehouse"("warehouse_id", "project_id") ON DELETE CASCADE;
+
+
+--
 -- Name: task task_warehouse_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3366,5 +3577,5 @@ ALTER TABLE ONLY "public"."warehouse_statistics"
 -- PostgreSQL database dump complete
 --
 
-\unrestrict BejajNfSJw6IzSz5eBaentfUlZRvlnbYp8M2xFggVkBs4BequcySsItyk77ZrC1
+\unrestrict JTcaH3HeAvh7aobCSJd6l9l2T3bhuPRM6ySSo0IX8QzrFuKcCRTP5TVQcKGQlVX
 

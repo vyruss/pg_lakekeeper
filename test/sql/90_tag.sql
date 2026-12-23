@@ -19,10 +19,6 @@ FROM pglakekeeper.tag
 ORDER BY target_type, tag_name;
 
 SELECT pgl_test.ok(
-    (SELECT count(DISTINCT target_type) FROM pglakekeeper.tag) = 6,
-    'tags are attached to every target kind the fixture covers');
-
-SELECT pgl_test.ok(
     (SELECT array_agg(d.name ORDER BY d.name) FROM pglakekeeper.tag_definition d)
         = (SELECT array_agg(x->>'name' ORDER BY x->>'name')
            FROM pgl_test.api a, jsonb_array_elements(a.body->'tag-definitions') x

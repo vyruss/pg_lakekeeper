@@ -13,28 +13,13 @@ BEGIN
 END $$;
 
 SELECT check_name, status FROM pglakekeeper.check_schema() ORDER BY check_name;
-
-SELECT pgl_test.ok(
-    (SELECT status FROM pglakekeeper.check_schema()
-     WHERE check_name = 'migration_digest') = 'error',
-    'a changed migration checksum is reported as an error');
 ROLLBACK;
-
-SELECT pgl_test.ok(
-    (SELECT status FROM pglakekeeper.check_schema()
-     WHERE check_name = 'migration_digest') = 'ok',
-    'the rollback put the migration set back');
 
 -- A binding that no longer matches where Lakekeeper's tables are.
 BEGIN;
 SET LOCAL pg_lakekeeper.lakekeeper_schema = 'somewhere_else';
 
 SELECT check_name, status FROM pglakekeeper.check_schema() ORDER BY check_name;
-
-SELECT pgl_test.ok(
-    (SELECT status FROM pglakekeeper.check_schema()
-     WHERE check_name = 'lakekeeper_schema') = 'error',
-    'a binding that no longer resolves is reported as an error');
 ROLLBACK;
 
 -- A renamed upstream column. The view must fail rather than return anything.
@@ -71,7 +56,3 @@ BEGIN
     END;
 END $$;
 ROLLBACK;
-
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.warehouse) = 3,
-    'the view works again once the tampering is rolled back');

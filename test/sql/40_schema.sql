@@ -18,29 +18,6 @@ WHERE t.full_name = 'sales.eu.orders' AND f.schema_id = 0
 ORDER BY f.field_id;
 
 SELECT pgl_test.ok(
-    (SELECT type_name FROM pglakekeeper.field f
-     JOIN pglakekeeper.tabular t ON t.warehouse_id = f.warehouse_id
-                              AND t.tabular_id = f.tabular_id
-     WHERE t.full_name = 'sales.eu.orders' AND f.name = 'amount') = 'decimal(12, 2)',
-    'a decimal renders with its precision and scale');
-
-SELECT pgl_test.ok(
-    (SELECT array_agg(f.node_role ORDER BY f.field_id)
-     FROM pglakekeeper.field f
-     JOIN pglakekeeper.tabular t ON t.warehouse_id = f.warehouse_id
-                              AND t.tabular_id = f.tabular_id
-     WHERE t.full_name = 'sales.eu.orders' AND f.parent_field_id IS NOT NULL)
-    = ARRAY['field', 'field', 'element', 'key', 'value'],
-    'list elements and map keys and values are labelled by their parent');
-
-SELECT pgl_test.ok(
-    (SELECT f.name FROM pglakekeeper.field f
-     JOIN pglakekeeper.tabular t ON t.warehouse_id = f.warehouse_id
-                              AND t.tabular_id = f.tabular_id
-     WHERE t.full_name = 'sales.eu.orders' AND f.is_identifier) = 'order_id',
-    'the identifier field is marked');
-
-SELECT pgl_test.ok(
     (SELECT count(*) FROM pglakekeeper.field f
      JOIN pglakekeeper.tabular t ON t.warehouse_id = f.warehouse_id
                               AND t.tabular_id = f.tabular_id

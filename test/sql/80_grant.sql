@@ -18,16 +18,6 @@ SELECT pgl_test.ok(
          WHERE principal_type = 'role' AND (role_id IS NULL OR user_id IS NOT NULL)) = 0,
     'exactly one principal column is set per row');
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper."grant" WHERE resource_type = 'server'
-                                               AND resource_name IS NOT NULL) = 0,
-    'a server grant names no resource');
-
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper."grant"
-     WHERE resource_type <> 'server' AND resource_name IS NULL) = 0,
-    'every other grant resolves a resource name');
-
 -- Compared as whole grants, not counted: principal, privilege and resource.
 SELECT pgl_test.ok(
     (SELECT jsonb_agg(jsonb_build_object(

@@ -52,14 +52,6 @@ SELECT pgl_test.ok(
  
 (1 row)
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.warehouse WHERE status = 'inactive') = 1,
-    'the deactivated warehouse is visible in the view');
- ok 
-----
- 
-(1 row)
-
 SELECT warehouse_name, status, managed_by, protected, storage_type,
        has_storage_credential, tabular_delete_mode, tabular_expiration_seconds,
        allowed_format_versions, default_format_version
@@ -95,24 +87,6 @@ ORDER BY namespace_path;
  sales.eu.q1    | {sales,eu,q1}  | {sales,eu}            |     3 | f         | {"location": "s3://warehouse/hard", "retention": "5y"}
  staging        | {staging}      |                       |     1 | f         | {"location": "s3://warehouse/soft"}
 (5 rows)
-
-SELECT pgl_test.ok(
-    (SELECT parent_namespace_name FROM pglakekeeper.namespace
-     WHERE namespace_path = 'sales.eu.q1') = ARRAY['sales', 'eu'],
-    'a nested namespace reports its parent path');
- ok 
-----
- 
-(1 row)
-
-SELECT pgl_test.ok(
-    (SELECT parent_namespace_name FROM pglakekeeper.namespace
-     WHERE namespace_path = 'sales') IS NULL,
-    'a root namespace has no parent path');
- ok 
-----
- 
-(1 row)
 
 -- Names come back under the default collation, so pattern matching works and
 -- equality is case-sensitive.

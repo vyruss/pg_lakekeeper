@@ -1,32 +1,32 @@
 {
-  "next-page-token": "MSYxNzkxNDUzNDY0NzU4Mjg2JjAxYTExYWYyLTg4YjYtNzNiMi1iZTlhLWZjMjVlMWU4N2MxZA",
+  "next-page-token": "MSYxNzk3MTIwNjU2MjI1NjA1JjAxYTI2Y2JkLTAzNjEtNzBlNS05YzI2LWNlN2EwYTRhMThkOA",
   "roles": [
     {
-      "created-at": "2026-10-08T09:57:44.730880Z",
+      "created-at": "2026-12-13T00:10:56.199588Z",
       "description": "Reads the sales warehouse",
-      "id": "01a11af2-889a-7030-8714-d72bc298a5c8",
-      "ident": "lakekeeper~01a11af2-889a-7030-8714-d72bc298a5c8",
+      "id": "01a26cbd-0347-7361-85fb-1e6fd707f54b",
+      "ident": "lakekeeper~01a26cbd-0347-7361-85fb-1e6fd707f54b",
       "name": "analysts",
       "project-id": "00000000-0000-0000-0000-000000000000",
       "provider-id": "lakekeeper",
-      "source-id": "01a11af2-889a-7030-8714-d72bc298a5c8",
+      "source-id": "01a26cbd-0347-7361-85fb-1e6fd707f54b",
       "updated-at": null
     },
     {
-      "created-at": "2026-10-08T09:57:44.744917Z",
+      "created-at": "2026-12-13T00:10:56.212973Z",
       "description": null,
-      "id": "01a11af2-88a8-78e3-831e-baa1448b7f7d",
-      "ident": "lakekeeper~01a11af2-88a8-78e3-831e-baa1448b7f7d",
+      "id": "01a26cbd-0354-700c-b55b-4d0fd641c5bc",
+      "ident": "lakekeeper~01a26cbd-0354-700c-b55b-4d0fd641c5bc",
       "name": "juniors",
       "project-id": "00000000-0000-0000-0000-000000000000",
       "provider-id": "lakekeeper",
-      "source-id": "01a11af2-88a8-78e3-831e-baa1448b7f7d",
+      "source-id": "01a26cbd-0354-700c-b55b-4d0fd641c5bc",
       "updated-at": null
     },
     {
-      "created-at": "2026-10-08T09:57:44.758286Z",
+      "created-at": "2026-12-13T00:10:56.225605Z",
       "description": null,
-      "id": "01a11af2-88b6-73b2-be9a-fc25e1e87c1d",
+      "id": "01a26cbd-0361-70e5-9c26-ce7a0a4a18d8",
       "ident": "oidc~group-robots",
       "name": "robots",
       "project-id": "00000000-0000-0000-0000-000000000000",

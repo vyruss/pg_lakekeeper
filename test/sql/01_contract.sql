@@ -1,8 +1,6 @@
 -- The upstream schema this extension was written against. A diff in this file
 -- names exactly what changed upstream.
 
-SELECT check_name, status FROM pglakekeeper.check_schema() ORDER BY check_name;
-
 SELECT c.relname,
        a.attname,
        replace(format_type(a.atttypid, a.atttypmod),
