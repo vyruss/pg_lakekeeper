@@ -322,9 +322,10 @@ mode inside the calling transaction.
 - The function can be called from `XACT_EVENT_PRE_COMMIT`, under a snapshot that the
   callback pushes, so that a catalog commit is the last work of a transaction.
 - Lakekeeper's one deferred trigger, `update_counts`, fires before the call returns,
-  under the call's settings, rather than at the caller's commit. The
-  internal triggers of a deferrable foreign key that the caller's tables hold into
-  the catalog still fire at the caller's commit.
+  under the call's settings, rather than at the caller's commit, and stays immediate
+  for the rest of the transaction. So does an application's deferrable constraint of
+  the same name in Lakekeeper's schema. The internal triggers of a deferrable foreign
+  key that the caller's tables hold into the catalog still fire at the caller's commit.
 - The function can be called from a thread other than the backend's main thread,
   provided no other thread runs PostgreSQL code in that backend meanwhile
   (`#[pg_guard(unsafe_entry_thread)]`).
@@ -600,7 +601,8 @@ database the workers do not serve, table commits over HTTP and through
 at `READ COMMITTED` and `REPEATABLE READ`, on top of a commit another session made
 since the transaction's snapshot, a refused table commit that aborts the caller's
 transaction, an application's deferred trigger that fires at the commit and not
-during a catalog write, no task worker while no task is due, a due task schedule
+during a catalog write, an application's constraint named as Lakekeeper's deferred
+trigger, no task worker while no task is due, a due task schedule
 that becomes a task, no task worker for the queue that
 `ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0` gives no workers, the signal masks of
 the threads the workers start, a task worker started to purge a dropped table's

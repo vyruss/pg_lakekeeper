@@ -301,7 +301,6 @@ fn drive<T>(runtime: &tokio::runtime::Runtime, future: impl Future<Output = T>) 
 fn fire_deferred_trigger(schema: &str) {
     let trigger = pgrx::spi::quote_qualified_identifier(schema, "update_counts");
     pgrx::Spi::run(&format!("SET CONSTRAINTS {trigger} IMMEDIATE"))
-        .and_then(|()| pgrx::Spi::run(&format!("SET CONSTRAINTS {trigger} DEFERRED")))
         .unwrap_or_else(|e| pgrx::error!("cannot fire the catalog's deferred trigger: {e}"));
 }
 

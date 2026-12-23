@@ -185,7 +185,8 @@ expect 'in-session reads in the exporting transaction' "$(sed -n '3,4p' /tmp/nat
     '{"namespaces": [["kept"]]} {"namespaces": [["kept"], ["later"]]} '
 
 echo '--- a table commit and the caller'"'"'s rows commit together, after another session'"'"'s commit ---'
-q -c 'CREATE TABLE app (snapshot bigint)' \
+# The constraint has the name of Lakekeeper's one deferred trigger, and is not deferrable.
+q -c 'CREATE TABLE app (snapshot bigint CONSTRAINT update_counts CHECK (snapshot <> 0))' \
     -c "CREATE FUNCTION at_commit(text) RETURNS void LANGUAGE c STRICT AS 'at_commit'" >/dev/null
 q -c "SELECT pglakekeeper.request('POST', '$ns', '{\"namespace\": [\"app\"]}')" >/dev/null
 commits=$ns/app/tables/commits
