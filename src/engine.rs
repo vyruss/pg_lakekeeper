@@ -273,6 +273,7 @@ unsafe fn copy_error() -> (Box<DbError>, *mut pg_sys::ErrorData) {
     // SAFETY: the caller guarantees an error is on the stack and that the current
     // memory context is not `ErrorContext`, which pgrx restores before the handler.
     let edata = unsafe { pg_sys::CopyErrorData() };
+    // SAFETY: the copy just made, which nothing else holds yet.
     let e = unsafe { &*edata };
     let text = |p: *mut c_char| {
         // SAFETY: the fields of a copied `ErrorData` are NUL-terminated or null.
@@ -341,6 +342,7 @@ fn start_backend(s: &mut State) -> Result<(), Box<DbError>> {
     }
     let snapshot = s.snapshot.clone();
     let started = guarded(
+        // SAFETY: no transaction is open, and `snapshot` outlives the call.
         || unsafe {
             pg_sys::SetCurrentStatementStartTimestamp();
             pg_sys::StartTransactionCommand();
@@ -350,6 +352,7 @@ fn start_backend(s: &mut State) -> Result<(), Box<DbError>> {
             }
             pg_sys::PushActiveSnapshot(pg_sys::GetTransactionSnapshot());
         },
+        // SAFETY: the copy `guarded` made, then the end of the transaction that failed to start.
         |edata| unsafe {
             pg_sys::FreeErrorData(edata);
             pg_sys::AbortOutOfAnyTransaction();
@@ -362,10 +365,12 @@ fn start_backend(s: &mut State) -> Result<(), Box<DbError>> {
 fn commit_backend(s: &mut State) -> Result<(), Box<DbError>> {
     s.backend_open = false;
     let committed = guarded(
+        // SAFETY: ends the transaction `start_backend` opened, with its snapshot on top.
         || unsafe {
             pg_sys::PopActiveSnapshot();
             pg_sys::CommitTransactionCommand();
         },
+        // SAFETY: the copy `guarded` made, then the end of the transaction that failed to commit.
         |edata| unsafe {
             pg_sys::FreeErrorData(edata);
             pg_sys::AbortOutOfAnyTransaction();
@@ -980,6 +985,7 @@ impl Engine for SpiEngine {
             Some(guarded(
                 || unsafe { Subxact::begin() },
                 |edata| {
+                    // SAFETY: the copy `guarded` made, used by nothing else.
                     unsafe { pg_sys::FreeErrorData(edata) };
                     recover_owned(&mut state(), Some(parent.0));
                 },
@@ -1064,11 +1070,13 @@ impl Engine for SpiEngine {
 
     fn execute(&self, tx: Option<TxId>, sql: &str, params: &[Param]) -> Result<Output, Box<DbError>> {
         let sql = statement_text(sql)?;
+        // SAFETY: `statement` runs this on the backend's active thread, inside a transaction.
         self.statement(tx, |s, scope| unsafe { run_statement(s, scope, &sql, params) })
     }
 
     fn execute_script(&self, tx: Option<TxId>, sql: &str) -> Result<u64, Box<DbError>> {
         let sql = statement_text(sql)?;
+        // SAFETY: `statement` runs this on the backend's active thread, inside a transaction.
         Ok(self.statement(tx, |_, scope| unsafe { run_script(scope, &sql) })?.rows_affected)
     }
 
