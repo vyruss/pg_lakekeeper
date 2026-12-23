@@ -117,9 +117,9 @@ pub extern "C-unwind" fn _PG_init() {
     );
     use crate::{
         tasks::{CLEANUP_WANTED, RUNNING as TASK_WORKER_RUNNING},
-        worker::{ASKED as HTTP_WORKER_ASKED, BUSY as HTTP_WORKERS_BUSY, RUNNING as HTTP_WORKERS_RUNNING},
+        worker::{ASKED as HTTP_WORKER_ASKED, BUSY as HTTP_WORKERS_BUSY, EXTRA as EXTRA_HTTP_WORKERS},
     };
-    pgrx::pg_shmem_init!(HTTP_WORKERS_RUNNING);
+    pgrx::pg_shmem_init!(EXTRA_HTTP_WORKERS);
     pgrx::pg_shmem_init!(HTTP_WORKERS_BUSY);
     pgrx::pg_shmem_init!(HTTP_WORKER_ASKED);
     pgrx::pg_shmem_init!(TASK_WORKER_RUNNING);

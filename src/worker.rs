@@ -59,9 +59,10 @@ pub(crate) const STOP_WAIT: Duration = Duration::from_secs(20);
 /// inherited by every worker it starts, or -1.
 static LISTENER: AtomicI32 = AtomicI32::new(-1);
 
-/// The HTTP workers running.
+/// The HTTP workers running beyond the first, whose place stays taken while it
+/// restarts.
 // SAFETY: no other shared memory is named so.
-pub static RUNNING: PgAtomic<AtomicU32> = unsafe { PgAtomic::new(c"pg_lakekeeper http workers") };
+pub static EXTRA: PgAtomic<AtomicU32> = unsafe { PgAtomic::new(c"pg_lakekeeper extra http workers") };
 
 /// When an HTTP worker was last asked for, as a PostgreSQL timestamp; 0 once it runs.
 // SAFETY: no other shared memory is named so.
@@ -124,16 +125,14 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
     if extra {
         ASKED.get().store(0, Ordering::SeqCst);
         let most = crate::HTTP_WORKERS.get().unsigned_abs();
-        let counted = |running| (running < most).then_some(running + 1);
+        let counted = |extra| (extra + 1 < most).then_some(extra + 1);
         // One too many: asked for again after `ASK_AGAIN`, while this one was starting.
-        if RUNNING.get().fetch_update(Ordering::SeqCst, Ordering::SeqCst, counted).is_err() {
+        if EXTRA.get().fetch_update(Ordering::SeqCst, Ordering::SeqCst, counted).is_err() {
             crate::exit(0);
         }
-    } else {
-        RUNNING.get().fetch_add(1, Ordering::SeqCst);
     }
     // SAFETY: registers a callback that runs when this process exits.
-    unsafe { pg_sys::on_shmem_exit(Some(leave), pg_sys::Datum::from(0)) };
+    unsafe { pg_sys::on_shmem_exit(Some(leave), arg) };
     BackgroundWorker::attach_signal_handlers(SignalWakeFlags::SIGHUP | SignalWakeFlags::SIGTERM);
     let (database, role) = (crate::setting(&crate::DATABASE), crate::setting(&crate::WORKER_ROLE));
     BackgroundWorker::connect_worker_to_spi(database.as_deref(), role.as_deref());
@@ -192,13 +191,15 @@ pub extern "C-unwind" fn pglakekeeper_http_main(arg: pg_sys::Datum) {
 }
 
 /// Takes this worker out of the counts of HTTP workers when its process exits,
-/// however it exits.
+/// however it exits. `extra` is not zero for a worker beyond the first.
 #[pg_guard]
-unsafe extern "C-unwind" fn leave(_code: i32, _arg: pg_sys::Datum) {
+unsafe extern "C-unwind" fn leave(_code: i32, extra: pg_sys::Datum) {
     if ANSWERING.load(Ordering::SeqCst) {
         BUSY.get().fetch_sub(1, Ordering::SeqCst);
     }
-    RUNNING.get().fetch_sub(1, Ordering::SeqCst);
+    if extra.value() != 0 {
+        EXTRA.get().fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Marks this worker busy while it answers a request. When it starts one and every
@@ -212,7 +213,7 @@ impl Answering {
         ANSWERING.store(true, Ordering::SeqCst);
         ANSWERING_CHANGED.notify_waiters();
         let busy = BUSY.get().fetch_add(1, Ordering::SeqCst) + 1;
-        let running = RUNNING.get().load(Ordering::SeqCst);
+        let running = EXTRA.get().load(Ordering::SeqCst) + 1;
         // SAFETY: a read of the clock.
         let now = unsafe { pg_sys::GetCurrentTimestamp() };
         let ask = |asked| (now - asked > ASK_AGAIN).then_some(now);

@@ -323,33 +323,48 @@ expect 'a request that needs the locked table' \
     "$(curl -s --max-time 8 -o /dev/null -w '%{http_code}' "$api/management/v1/role" || true)" 503
 q -c "SELECT pg_terminate_backend(pid) FROM $role_lock" -c 'ALTER SYSTEM RESET statement_timeout' -c 'SELECT pg_reload_conf()' >/dev/null
 wait "$locker" || true
+sleep 1
 
 echo '--- HTTP workers start while every one is busy, up to pg_lakekeeper.http_workers ---'
 wait_for 'HTTP workers while idle' 30 1 http_workers
-# A session holds a lock that every listing of namespaces waits for.
-rm -f /tmp/native/lock /tmp/native/locked
-mkfifo /tmp/native/lock
-psql -X -q -At -d postgres < /tmp/native/lock > /tmp/native/locked 2>&1 &
-locker=$!
-exec 4> /tmp/native/lock
-echo 'BEGIN; LOCK TABLE namespace IN ACCESS EXCLUSIVE MODE; SELECT 1;' >&4
-wait_for 'the lock' 10 1 sed -n 1p /tmp/native/locked
-listings=''
-for i in 1 2 3 4 5; do
-    curl -s --max-time 60 -o /dev/null -w '%{http_code}' "$api$ns" > "/tmp/native/listing$i" &
-    listings="$listings $!"
-done
+# Sends five listings of namespaces while a session holds a lock that each waits for.
+send_listings() {
+    rm -f /tmp/native/lock /tmp/native/locked
+    mkfifo /tmp/native/lock
+    psql -X -q -At -d postgres < /tmp/native/lock > /tmp/native/locked 2>&1 &
+    locker=$!
+    exec 4> /tmp/native/lock
+    echo 'BEGIN; LOCK TABLE namespace IN ACCESS EXCLUSIVE MODE; SELECT 1;' >&4
+    wait_for 'the lock' 10 1 sed -n 1p /tmp/native/locked
+    listings=''
+    for i in 1 2 3 4 5; do
+        curl -s --max-time 60 -o /dev/null -w '%{http_code}' "$api$ns" > "/tmp/native/listing$i" &
+        listings="$listings $!"
+    done
+}
+# Releases the lock, after which every listing is answered.
+answer_listings() {
+    echo 'COMMIT;' >&4
+    exec 4>&-
+    wait "$locker"
+    for pid in $listings; do wait "$pid"; done
+    for i in 1 2 3 4 5; do
+        expect "listing $i after the lock" "$(cat "/tmp/native/listing$i")" 200
+    done
+}
+send_listings
 wait_for 'HTTP workers while every one waits' 30 4 http_workers
 # Time for the fifth listing to start a fifth worker, if the limit did not hold.
 sleep 2
 expect 'HTTP workers at the limit' "$(http_workers)" 4
-echo 'COMMIT;' >&4
-exec 4>&-
-wait "$locker"
-for pid in $listings; do wait "$pid"; done
-for i in 1 2 3 4 5; do
-    expect "listing $i after the lock" "$(cat "/tmp/native/listing$i")" 200
-done
+answer_listings
+# The first worker starts again 5 seconds after it exits.
+q -c "SELECT pg_terminate_backend(pid, 5000) FROM pg_catalog.pg_stat_activity
+    WHERE backend_type = 'pg_lakekeeper http worker' ORDER BY backend_start LIMIT 1" >/dev/null
+send_listings
+sleep 7
+expect 'HTTP workers at the limit after the first restarted' "$(http_workers)" 4
+answer_listings
 wait_for 'HTTP workers once idle again' 30 1 http_workers
 
 echo '--- a client that would reuse its connection opens one per request ---'

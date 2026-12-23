@@ -361,7 +361,8 @@ Connect provider nor Kubernetes.
 The workers count, in shared memory, how many of them run and how many answer a
 request. A worker that starts a request while every running worker is busy asks
 for another as a dynamic background worker, up to `pg_lakekeeper.http_workers`, so
-that the next request finds one idle. A worker counts itself when its process
+that the next request finds one idle. The first worker's place always counts, also
+while the postmaster restarts it. Another worker counts itself when its process
 starts, so one that the postmaster could not start is never counted; until the
 worker asked for runs, no other is asked for, for at most 5 seconds, which also
 limits the warning a worker logs when no `max_worker_processes` slot is free. Each
@@ -604,8 +605,8 @@ that becomes a task, no task worker for the queue that
 the threads the workers start, a task worker started to purge a dropped table's
 files that exits once idle, a task worker started again to expire a soft-deleted
 table, `statement_timeout` ending a wait for a lock, HTTP workers started while
-every one waits on a lock, up to `pg_lakekeeper.http_workers` and no more, that
-exit once idle, a connection per HTTP/1 request, endpoint statistics, and the
+every one waits on a lock, up to `pg_lakekeeper.http_workers` and no more, also
+after the first one was terminated, that exit once idle, a connection per HTTP/1 request, endpoint statistics, and the
 cleanup of expired idempotency records that idempotency key checks ask for, over
 HTTP and from `request()` in a transaction that the cleanup leaves untouched; the
 test server sets `pg_lakekeeper.worker_idle_exit` to 2 seconds. Afterwards it
