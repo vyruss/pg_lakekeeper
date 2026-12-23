@@ -250,7 +250,8 @@ SELECT pglakekeeper.migrate();
 ```
 
 The HTTP workers wait until the extension is installed and the migrations are
-complete, then start serving.
+complete, then start serving. After dropping the extension and creating it again for
+another schema, restart the server.
 
 ### The REST API
 
