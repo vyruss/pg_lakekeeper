@@ -271,13 +271,12 @@ fn encode_jsonb(value: &impl serde::Serialize, buf: &mut Vec<u8>) -> Result<IsNu
 }
 
 fn json_text(value: Option<&[u8]>, oid: u32) -> Result<&[u8], BoxDynError> {
-    let bytes = not_null(value)?;
     match oid {
-        oid::JSONB => match bytes.split_first() {
+        oid::JSONB => match not_null(value)?.split_first() {
             Some((&JSONB_VERSION, text)) => Ok(text),
             _ => Err("unsupported jsonb format version".into()),
         },
-        oid::JSON => Ok(bytes),
+        oid::JSON => not_null(value),
         _ => {
             Err(format!("mismatched types; JSON is not compatible with SQL type OID {oid}").into())
         }
@@ -481,7 +480,11 @@ impl<T: Decode> Decode for Vec<T> {
         let ndim = read_i32(bytes, 0)?;
         let element_oid = read_i32(bytes, 8)?.cast_unsigned();
         match ndim {
-            0 => return Ok(Vec::new()),
+            // An empty array has no element whose decoding would check the type.
+            0 => match T::decode(None, element_oid) {
+                Err(e) if !e.is::<UnexpectedNullError>() => return Err(e),
+                _ => return Ok(Vec::new()),
+            },
             1 => {}
             _ => {
                 return Err(
@@ -675,6 +678,7 @@ mod tests {
             Vec::<String>::decode(Some(&hex("000000000000000000000019")), oid::TEXT_ARRAY).unwrap(),
             Vec::<String>::new()
         );
+        assert!(Vec::<String>::decode(Some(&hex("000000000000000000000017")), oid::TEXT_ARRAY).is_err());
         assert_eq!(
             Vec::<serde_json::Value>::decode(
                 Some(&hex("000000010000000000000eda00000002000000010000000201310000000b017b226b223a202276227d")),
