@@ -8,16 +8,15 @@ inside=${2:-/src/ci/inside.sh}
 # Any further arguments are settings for the server, such as `-c name=value`.
 if [ "$#" -gt 2 ]; then shift 2; else set --; fi
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$root/ci/build-cache.sh"
 image=pg-lakekeeper-test:$pg
 container=pg-lakekeeper-test-$pg
 
 docker build -q -t "$image" --build-arg "PG_MAJOR=$pg" -f "$root/ci/Dockerfile.test" "$root/ci" >/dev/null
 docker rm -fv "$container" >/dev/null 2>&1 || true
-# The cargo registry and build directory live in named volumes, so a second run
-# rebuilds only what changed.
+# shellcheck disable=SC2086 # one option per word
 docker run -d --name "$container" -e POSTGRES_PASSWORD=postgres -v "$root:/src:ro" \
-    -v pg-lakekeeper-cargo:/cargo-home -v pg-lakekeeper-target:/target \
-    -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" postgres "$@" >/dev/null
+    $build_cache "$image" postgres "$@" >/dev/null
 trap 'docker rm -fv "$container" >/dev/null 2>&1 || true' EXIT
 # A signal exits, so the EXIT trap cleans up once and the script does not resume.
 trap 'exit 130' INT

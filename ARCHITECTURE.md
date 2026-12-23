@@ -506,7 +506,7 @@ test/upstream/    run.sh  run-one.sh  skip.txt
 ci/               lint.sh  test.sh  inside.sh  load-db.sh
                   restore-test.sh  restore-inside.sh  canary.sh  check-parity.sh  all.sh
                   native-test.sh  native-inside.sh  openfga-test.sh  openfga-inside.sh
-                  upstream-test.sh  upstream-inside.sh
+                  upstream-test.sh  upstream-inside.sh  build-cache.sh
 ```
 
 `tools/fixture/generate.sh` brings up the pinned upstream image against PostgreSQL
@@ -532,7 +532,9 @@ and committed, so the suite needs only PostgreSQL and the repository.
 
 `ci/test.sh <major>` builds a container image from `postgres:<major>` plus the
 server development package and a Rust toolchain, starts it, and runs `ci/inside.sh` there, so a local
-run and a CI run execute the same steps. `ci/load-db.sh` builds the test database:
+run and a CI run execute the same steps. `ci/build-cache.sh` names the build
+volumes its containers mount, one target volume per checkout, and the scripts build
+under a lock on it, so they can run side by side. `ci/load-db.sh` builds the test database:
 fixture, extension, helpers, and the captured REST responses in `pgl_test.api`.
 Setting `LAKEKEEPER_SCHEMA` moves the fixture out of `public` first, which
 exercises the binding against a named schema.

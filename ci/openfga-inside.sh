@@ -21,7 +21,7 @@ echo '--- migrate() writes the authorization model ---'
 q -c 'CREATE EXTENSION pg_lakekeeper'
 q -c 'SELECT pglakekeeper.migrate()' >/dev/null
 
-echo '--- the HTTP workers serve with the OpenFGA authorizer ---'
+echo '--- the HTTP workers serve every address with a login and the OpenFGA authorizer ---'
 waited=0
 until [ "$(curl -s -o /dev/null -w '%{http_code}' "$api/health" || true)" = 200 ]; do
     waited=$((waited + 1))

@@ -7,6 +7,7 @@ set -eu
 
 pg=${1:-18}
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$root/ci/build-cache.sh"
 image=pg-lakekeeper-test:$pg
 container=pg-lakekeeper-openfga-$pg
 openfga=pg-lakekeeper-openfga-server-$pg
@@ -51,13 +52,14 @@ docker network create "$network" >/dev/null
 docker run -d --name "$openfga" --network "$network" --network-alias openfga openfga/openfga:v1.14.2 run >/dev/null
 docker run -d --name "$idp" --network "$network" --network-alias idp -v "$work/www:/www:ro" \
     busybox:1.37.0 httpd -f -p 8080 -h /www >/dev/null
+# shellcheck disable=SC2086 # one option per word
 docker run -d --name "$container" --network "$network" -e POSTGRES_PASSWORD=postgres \
     -e LAKEKEEPER__PG_ENCRYPTION_KEY=openfga-test-key-not-secret \
     -e LAKEKEEPER__AUTHZ_BACKEND=openfga -e LAKEKEEPER__OPENFGA__ENDPOINT=http://openfga:8081 \
     -e LAKEKEEPER__OPENID_PROVIDER_URI="$issuer" -e LAKEKEEPER__OPENID_AUDIENCE=lakekeeper \
     -e TOKEN_ALICE="$(token alice)" -e TOKEN_BOB="$(token bob)" -v "$root:/src:ro" \
-    -v pg-lakekeeper-cargo:/cargo-home -v pg-lakekeeper-target:/target \
-    -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" >/dev/null
+    $build_cache "$image" \
+    postgres -c pg_lakekeeper.listen_address=0.0.0.0:8181 >/dev/null
 
 wait_ready() {
     waited=0
@@ -74,7 +76,7 @@ wait_ready() {
 }
 
 wait_ready
-docker exec "$container" sh -c 'cp -a /src /work && make -C /work && make -C /work install'
+docker exec "$container" sh -c 'cp -a /src /work && flock /target make -C /work && make -C /work install'
 docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 \
     -c "ALTER SYSTEM SET shared_preload_libraries = 'pg_lakekeeper'"
 docker restart "$container" >/dev/null

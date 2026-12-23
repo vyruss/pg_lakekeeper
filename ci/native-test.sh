@@ -9,6 +9,7 @@ set -eu
 
 pg=${1:-18}
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+. "$root/ci/build-cache.sh"
 image=pg-lakekeeper-test:$pg
 container=pg-lakekeeper-native-$pg
 store=pg-lakekeeper-native-minio-$pg
@@ -46,14 +47,14 @@ docker run -d --name "$kafka" --network "$network" --network-alias kafka \
 # Short intervals, so that tasks, statistics, the periodic cleanup and the exit of
 # idle workers happen within seconds. The idle exit is a server option because
 # ALTER SYSTEM before PostgreSQL 17 refuses a setting no loaded library defines.
+# shellcheck disable=SC2086 # one option per word
 docker run -d --name "$container" --network "$network" -e POSTGRES_PASSWORD=postgres \
     -e LAKEKEEPER__PG_ENCRYPTION_KEY=native-test-key-not-secret -v "$root:/src:ro" \
     -e LAKEKEEPER__TASK_POLL_INTERVAL=1s -e LAKEKEEPER__ENDPOINT_STAT_FLUSH_INTERVAL=1s \
     -e LAKEKEEPER__HEALTH_CHECK_FREQUENCY_SECONDS=1 -e ICEBERG_REST__TASK_LOG_CLEANUP_WORKERS=0 \
     -e LAKEKEEPER__NATS_ADDRESS=nats://nats:4222 -e LAKEKEEPER__NATS_TOPIC=lakekeeper \
     -e LAKEKEEPER__KAFKA_TOPIC=lakekeeper -e 'LAKEKEEPER__KAFKA_CONFIG={"bootstrap.servers"="kafka:9092"}' \
-    -v pg-lakekeeper-cargo:/cargo-home -v pg-lakekeeper-target:/target \
-    -e CARGO_HOME=/cargo-home -e CARGO_TARGET_DIR=/target "$image" \
+    $build_cache "$image" \
     postgres -c pg_lakekeeper.worker_idle_exit=2s >/dev/null
 
 wait_ready() {
@@ -71,7 +72,7 @@ wait_ready() {
 }
 
 wait_ready
-docker exec "$container" sh -c 'cp -a /src /work && make -C /work && make -C /work install'
+docker exec "$container" sh -c 'cp -a /src /work && flock /target make -C /work && make -C /work install'
 docker exec "$container" sh -c 'gcc -shared -fPIC -I"$(pg_config --includedir-server)" /src/test/native/at_commit.c \
     -o "$(pg_config --pkglibdir)/at_commit.so"'
 docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 \

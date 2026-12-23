@@ -20,15 +20,17 @@ for arg in "$@"; do
         --extern)
             case $arg in
                 axum_prometheus=*|pretty_assertions=*|similar=*|tracing_subscriber=*|tracing_test=*)
-                    externs="$externs --extern $arg" ;;
+                    externs="$externs--extern
+$arg
+" ;;
             esac ;;
     esac
     prev=$arg
 done
 case $crate in
-    sqlx) printf '%s\n' "$externs" > "$out/upstream-test-externs" ;;
+    sqlx) printf %s "$externs" > "$out/upstream-test-externs" ;;
     lakekeeper_storage_postgres)
-        # shellcheck disable=SC2046 # one argument per word
-        exec "$rustc" "$@" --cfg test -C codegen-units=1 $(cat "$out/upstream-test-externs") ;;
+        while IFS= read -r arg; do set -- "$@" "$arg"; done < "$out/upstream-test-externs"
+        exec "$rustc" "$@" --cfg test -C codegen-units=1 ;;
 esac
 exec "$rustc" "$@"
