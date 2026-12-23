@@ -1,5 +1,5 @@
 comment = 'The Lakekeeper Iceberg REST catalog inside PostgreSQL, with a SQL interface to its state'
-default_version = '0.1'
+default_version = '0.2'
 module_pathname = '$libdir/pg_lakekeeper'
 relocatable = false
 schema = 'pglakekeeper'

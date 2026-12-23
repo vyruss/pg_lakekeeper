@@ -1,5 +1,5 @@
 EXTENSION  = pg_lakekeeper
-EXTVERSION = 0.1
+EXTVERSION = 0.2
 SCHEMA    := $(shell sed -n "s/^schema = '\(.*\)'/\1/p" $(EXTENSION).control)
 
 # Ordered: the binding and the pin must install before anything that uses them.
