@@ -540,7 +540,8 @@ and committed, so the suite needs only PostgreSQL and the repository.
 server development package and a Rust toolchain, starts it, and runs `ci/inside.sh` there, so a local
 run and a CI run execute the same steps. `ci/build-cache.sh` names the build
 volumes its containers mount, one target volume per checkout, and the scripts build
-under a lock on it, so they can run side by side. `ci/load-db.sh` builds the test database:
+under a lock on it, so that no run installs a library another run is still building.
+`ci/load-db.sh` builds the test database:
 fixture, extension, helpers, and the captured REST responses in `pgl_test.api`.
 Setting `LAKEKEEPER_SCHEMA` moves the fixture out of `public` first, which
 exercises the binding against a named schema.

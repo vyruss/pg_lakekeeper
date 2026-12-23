@@ -8,7 +8,7 @@ export PGUSER=postgres
 cp -a /src /work
 cd /work
 
-make
+flock /target make
 make install
 
 ci/load-db.sh pgl_source

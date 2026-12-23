@@ -8,5 +8,5 @@ export PGUSER=postgres
 cp -a /src /work
 cd /work
 cargo test --locked -p sqlx --lib
-make install-upstream-tests
+flock /target make install-upstream-tests
 test/upstream/run.sh
