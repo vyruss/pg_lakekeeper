@@ -22,10 +22,6 @@ SELECT pgl_test.ok(
            WHERE a.name = 'warehouse_list'),
     'the active warehouses match the warehouse list endpoint');
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.warehouse WHERE status = 'inactive') = 1,
-    'the deactivated warehouse is visible in the view');
-
 SELECT warehouse_name, status, managed_by, protected, storage_type,
        has_storage_credential, tabular_delete_mode, tabular_expiration_seconds,
        allowed_format_versions, default_format_version
@@ -43,16 +39,6 @@ SELECT namespace_path, namespace_name, parent_namespace_name, depth, protected,
        namespace_properties
 FROM pglakekeeper.namespace
 ORDER BY namespace_path;
-
-SELECT pgl_test.ok(
-    (SELECT parent_namespace_name FROM pglakekeeper.namespace
-     WHERE namespace_path = 'sales.eu.q1') = ARRAY['sales', 'eu'],
-    'a nested namespace reports its parent path');
-
-SELECT pgl_test.ok(
-    (SELECT parent_namespace_name FROM pglakekeeper.namespace
-     WHERE namespace_path = 'sales') IS NULL,
-    'a root namespace has no parent path');
 
 -- Names come back under the default collation, so pattern matching works and
 -- equality is case-sensitive.

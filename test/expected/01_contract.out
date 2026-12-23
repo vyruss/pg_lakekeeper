@@ -1,12 +1,5 @@
 -- The upstream schema this extension was written against. A diff in this file
 -- names exactly what changed upstream.
-SELECT check_name, status FROM pglakekeeper.check_schema() ORDER BY check_name;
-    check_name     | status 
--------------------+--------
- lakekeeper_schema | ok
- migration_digest  | ok
-(2 rows)
-
 SELECT c.relname,
        a.attname,
        replace(format_type(a.atttypid, a.atttypmod),

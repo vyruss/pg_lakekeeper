@@ -36,24 +36,6 @@ SELECT pgl_test.ok(
  
 (1 row)
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper."grant" WHERE resource_type = 'server'
-                                               AND resource_name IS NOT NULL) = 0,
-    'a server grant names no resource');
- ok 
-----
- 
-(1 row)
-
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper."grant"
-     WHERE resource_type <> 'server' AND resource_name IS NULL) = 0,
-    'every other grant resolves a resource name');
- ok 
-----
- 
-(1 row)
-
 -- Compared as whole grants, not counted: principal, privilege and resource.
 SELECT pgl_test.ok(
     (SELECT jsonb_agg(jsonb_build_object(

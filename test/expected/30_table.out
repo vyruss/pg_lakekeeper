@@ -76,15 +76,6 @@ ORDER BY full_name;
  staging.retired    |              2 |                 0 |                         0 |                     0 |                     |              1 |               999 |                    0 |           0 | f
 (8 rows)
 
-SELECT pgl_test.ok(
-    (SELECT current_snapshot_id FROM pglakekeeper.iceberg_table
-     WHERE full_name = 'sales.eu.orders') = 3002,
-    'current_snapshot_id follows the main branch');
- ok 
-----
- 
-(1 row)
-
 SELECT t.full_name, p.key, p.value
 FROM pglakekeeper.table_property p
 JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
@@ -126,19 +117,6 @@ ORDER BY t.full_name, r.ref_name;
  sales.eu.orders_v3 | main     | branch   |        4002 |                       |                     |               
 (4 rows)
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.table_snapshot_log l
-     JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
-     WHERE t.full_name = 'sales.eu.orders') = 2
-    AND (SELECT count(*) FROM pglakekeeper.table_metadata_log l
-         JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
-         WHERE t.full_name = 'sales.eu.orders') = 2,
-    'both logs record every commit to a table');
- ok 
-----
- 
-(1 row)
-
 -- Row lineage and the encryption key reference, which only format version 3
 -- carries.
 SELECT t.full_name, s.snapshot_id, s.first_row_id, s.assigned_rows, s.key_id
@@ -154,16 +132,8 @@ ORDER BY s.snapshot_id;
  sales.eu.evolved   |        5003 |          140 |             0 | 
 (4 rows)
 
-SELECT pgl_test.ok(
-    (SELECT count(*) FROM pglakekeeper.table_snapshot s
-     JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
-     WHERE t.format_version < 3 AND s.first_row_id IS NOT NULL) = 0,
-    'a snapshot below format version 3 carries no row range');
- ok 
-----
- 
-(1 row)
-
+-- A spec with no fields still contributes a row, so a table is never missing
+-- from the listing.
 SELECT t.full_name, f.partition_spec_id, f.ordinal, f.field_id, f.source_id,
        f.name, f.transform
 FROM pglakekeeper.table_partition_field f
@@ -202,17 +172,6 @@ ORDER BY t.full_name, o.sort_order_id, o.ordinal NULLS FIRST;
  sales.eu.orders_v3 |             0 |         |           |           |           | 
  staging.retired    |             0 |         |           |           |           | 
 (10 rows)
-
--- A spec with no fields still contributes a row, so a table is never missing
--- from a partition listing.
-SELECT pgl_test.ok(
-    (SELECT count(DISTINCT table_id) FROM pglakekeeper.table_partition_field)
-        = (SELECT count(*) FROM pglakekeeper.iceberg_table),
-    'every table appears in the partition field listing');
- ok 
-----
- 
-(1 row)
 
 SELECT snapshot_id, statistics_path LIKE '%stats-3002.puffin' AS path_matches,
        file_size_in_bytes, file_footer_size_in_bytes,

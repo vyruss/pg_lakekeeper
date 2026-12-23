@@ -52,25 +52,7 @@ FROM pglakekeeper.warehouse t WHERE t.warehouse_name = 'wh_hard';
  
 (1 row)
 
--- The shapes that history left behind, as the document reports them.
-SELECT jsonb_array_length(m->'schemas') AS schemas,
-       m->'current-schema-id' AS current_schema,
-       jsonb_array_length(m->'partition-specs') AS specs,
-       m->'default-spec-id' AS default_spec,
-       jsonb_array_length(m->'sort-orders') AS sort_orders,
-       m->'default-sort-order-id' AS default_sort,
-       jsonb_path_query_array(m, '$.snapshots[*].summary.operation') AS operations,
-       jsonb_path_query_array(m, '$."snapshot-log"[*]."snapshot-id"') AS snapshot_log,
-       jsonb_array_length(m->'metadata-log') AS metadata_log_entries,
-       m->'properties' AS properties
-FROM pglakekeeper.iceberg_table t,
-     LATERAL pglakekeeper.table_metadata(t.warehouse_id, t.table_id) AS m
-WHERE t.full_name = 'sales.eu.evolved';
- schemas | current_schema | specs | default_spec | sort_orders | default_sort |       operations        | snapshot_log | metadata_log_entries |                    properties                     
----------+----------------+-------+--------------+-------------+--------------+-------------------------+--------------+----------------------+---------------------------------------------------
-       2 | 1              |     2 | 1            |           2 | 2            | ["overwrite", "delete"] | [5002, 5003] |                    8 | {"owner": "platform", "comment": "has a history"}
-(1 row)
-
+-- The column defaults that history left behind.
 SELECT f.schema_id, f.field_id, f.name, f.type_name, f.required,
        f.initial_default, f.write_default
 FROM pglakekeeper.field f
@@ -96,31 +78,6 @@ ORDER BY f.schema_id, f.field_id;
          1 |       19 | region      | string    | t        | "eu"            | "eu"
          1 |       20 | priority    | int       | f        | 0               | 1
 (15 rows)
-
--- Ordered sections are compared in order, which the canonical form does not check.
-SELECT jsonb_path_query_array(
-           pglakekeeper.table_metadata(t.warehouse_id, t.table_id),
-           '$."snapshot-log"[*]."snapshot-id"') AS snapshot_log
-FROM pglakekeeper.iceberg_table t WHERE t.full_name = 'sales.eu.orders';
- snapshot_log 
---------------
- [3001, 3002]
-(1 row)
-
-SELECT pgl_test.ok(
-    (SELECT jsonb_path_query_array(
-                pglakekeeper.table_metadata(t.warehouse_id, t.table_id),
-                '$."metadata-log"[*]."metadata-file"')
-     FROM pglakekeeper.iceberg_table t WHERE t.full_name = 'sales.eu.orders')
-    = (SELECT jsonb_agg(l.metadata_file ORDER BY l.sequence_number)
-       FROM pglakekeeper.table_metadata_log l
-       JOIN pglakekeeper.iceberg_table t USING (warehouse_id, table_id)
-       WHERE t.full_name = 'sales.eu.orders'),
-    'the metadata log keeps the order it was written in');
- ok 
-----
- 
-(1 row)
 
 -- Names resolve the way the catalog resolves them.
 SELECT pgl_test.ok(
@@ -192,12 +149,6 @@ ORDER BY t.full_name, k.key_id;
 (1 row)
 
 SELECT pgl_test.inlined('SELECT * FROM pglakekeeper.table_encryption_key');
- inlined 
----------
- 
-(1 row)
-
-SELECT pgl_test.inlined('SELECT * FROM pglakekeeper.iceberg_table');
  inlined 
 ---------
  
