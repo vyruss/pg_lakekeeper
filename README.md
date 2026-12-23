@@ -199,8 +199,8 @@ Lakekeeper stores. Some settings work differently inside PostgreSQL:
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
-| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
+| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve, and the only one `request()` and `migrate()` run in |
+| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on; one other than loopback needs authentication configured |
 | `pg_lakekeeper.http_workers` | `4` | the most HTTP workers that serve; `0` starts none |
 | `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
 | `pg_lakekeeper.task_workers` | `on` | whether a background worker runs Lakekeeper's task queues |

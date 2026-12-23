@@ -174,6 +174,12 @@ fn check_session() {
     if let Err(e) = catalog::check_configuration() {
         pgrx::error!("{e}; load pg_lakekeeper through shared_preload_libraries");
     }
+    // The task worker serves one database, so the tasks of another would never run.
+    let served = crate::setting(&crate::DATABASE).unwrap_or_default();
+    let here = pgrx::Spi::get_one::<String>("SELECT pg_catalog.current_database()::text").ok().flatten().unwrap_or_default();
+    if here != served {
+        pgrx::error!("pg_lakekeeper.database is \"{served}\", and this database is \"{here}\"");
+    }
 }
 
 /// Sets Lakekeeper's settings for the current GUC nest level.

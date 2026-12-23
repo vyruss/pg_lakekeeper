@@ -331,6 +331,9 @@ mode inside the calling transaction.
 - The call checks for a cancel request and a statement timeout every 100 ms
   while it waits, for example on the object store.
 
+`request()` and `migrate()` refuse a database other than `pg_lakekeeper.database`,
+because no task worker would run the tasks created there.
+
 Each call runs a single-threaded tokio runtime on the calling thread, so every
 statement reaches PostgreSQL from the thread that called in. A thread the runtime
 starts for blocking work, such as name resolution, blocks every signal, because
@@ -488,8 +491,8 @@ connections belong to the runtime they were made on.
 
 | Setting | Default | Meaning |
 |---|---|---|
-| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve |
-| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on |
+| `pg_lakekeeper.database` | `postgres` | the database whose catalog the HTTP and task workers serve, and the only one `request()` and `migrate()` run in |
+| `pg_lakekeeper.listen_address` | `127.0.0.1:8181` | the address and port the HTTP workers listen on; one other than loopback needs authentication configured |
 | `pg_lakekeeper.http_workers` | `4` | the most HTTP workers that serve; `0` starts none |
 | `pg_lakekeeper.worker_role` | empty | the role the HTTP and task workers connect as; empty for the bootstrap superuser |
 | `pg_lakekeeper.task_workers` | `on` | whether a background worker runs Lakekeeper's task queues |
@@ -589,7 +592,8 @@ rolled-back and in a committed transaction, the HTTP workers, a request that
 leaves the caller's settings unchanged, catalog writes that commit and roll back
 with the caller, a 404 response that leaves the transaction usable, a failed
 statement's SQLSTATE reaching the caller, reads at an exported snapshot over HTTP
-and inside the exporting transaction, table commits over HTTP and through
+and inside the exporting transaction, `request()` and `migrate()` refused in a
+database the workers do not serve, table commits over HTTP and through
 `request()`, in a statement and in a commit callback (`test/native/at_commit.c`),
 at `READ COMMITTED` and `REPEATABLE READ`, on top of a commit another session made
 since the transaction's snapshot, a refused table commit that aborts the caller's

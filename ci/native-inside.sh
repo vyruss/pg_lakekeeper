@@ -122,6 +122,15 @@ expect 'settings after a request' "$(q -c 'BEGIN' -c "SET DateStyle = 'SQL, DMY'
     -c 'SHOW DateStyle' -c 'SHOW search_path' -c 'SHOW client_min_messages' -c 'COMMIT' | tr '\n' ' ')" \
     'BEGIN SET SET 204 SQL, DMY pg_catalog notice COMMIT '
 
+echo '--- request() and migrate() refuse a database the workers do not serve ---'
+createdb elsewhere
+q -d elsewhere -c 'CREATE EXTENSION pg_lakekeeper'
+for call in "request('GET', '/management/v1/info')" 'migrate()'; do
+    refused=$(q -d elsewhere -c "SELECT pglakekeeper.$call" 2>&1 || true)
+    expect "$call elsewhere" "$(printf '%s\n' "$refused" | grep '^ERROR')" \
+        'ERROR:  pg_lakekeeper.database is "postgres", and this database is "elsewhere"'
+done
+
 echo '--- a warehouse created inside a transaction ---'
 expect 'warehouse creation' "$(q -c "SELECT status FROM pglakekeeper.request('POST', '/management/v1/warehouse', '{
     \"warehouse-name\": \"wh\",
