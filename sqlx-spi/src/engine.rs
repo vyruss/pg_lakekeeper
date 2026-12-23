@@ -37,11 +37,6 @@ pub enum PgSeverity {
     Panic,
     Fatal,
     Error,
-    Warning,
-    Notice,
-    Debug,
-    Info,
-    Log,
 }
 
 /// An error the database raised, with the fields of its error report.

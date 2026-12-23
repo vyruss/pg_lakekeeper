@@ -2,7 +2,7 @@
 //! backend uses: `type_name`, `rename_all` and `transparent` on the type, and
 //! `rename` on a variant or a field.
 
-use heck::{ToKebabCase, ToLowerCamelCase, ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
+use heck::{ToKebabCase, ToSnakeCase};
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Fields, LitStr};
@@ -40,13 +40,8 @@ fn attrs(list: &[Attribute]) -> syn::Result<Attrs> {
 fn rename(name: &str, rule: Option<&str>) -> syn::Result<String> {
     Ok(match rule {
         None => name.to_owned(),
-        Some("lowercase") => name.to_lowercase(),
-        Some("UPPERCASE") => name.to_uppercase(),
         Some("snake_case") => name.to_snake_case(),
         Some("kebab-case") => name.to_kebab_case(),
-        Some("camelCase") => name.to_lower_camel_case(),
-        Some("PascalCase") => name.to_upper_camel_case(),
-        Some("SCREAMING_SNAKE_CASE") => name.to_shouty_snake_case(),
         Some(other) => {
             return Err(syn::Error::new(
                 proc_macro2::Span::call_site(),

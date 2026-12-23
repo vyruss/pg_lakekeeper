@@ -30,12 +30,6 @@ impl PgRow {
     pub(crate) fn decode_first<T: Decode>(&self) -> Result<T> {
         self.try_get(0)
     }
-
-    /// The columns of the row.
-    #[must_use]
-    pub fn columns(&self) -> &[Column] {
-        &self.columns
-    }
 }
 
 /// A way to name a column: its position or its name.
@@ -73,11 +67,6 @@ impl ColumnIndex for &str {
 pub trait Row {
     /// The number of columns.
     fn len(&self) -> usize;
-
-    /// Whether the row has no columns.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
 
     /// The value of a column.
     ///

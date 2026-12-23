@@ -256,7 +256,7 @@ with `SPI_prepare` on first use and kept, up to 100 plans per backend, the numbe
 sqlx keeps per connection. Parameters go through each type's receive function and
 results through its send function. A statement that raises an error is caught
 with its full error data: SQLSTATE, message, detail, hint, and the schema, table,
-column and constraint it names, which Lakekeeper's error handling reads.
+column and constraint it names.
 
 Lakekeeper's code opens logical transactions and savepoints, and the engine maps
 them onto the backend's transaction in one of two modes.

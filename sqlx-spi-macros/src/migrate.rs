@@ -41,26 +41,18 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
                 "error parsing migration filename {file_name:?}; expected integer version prefix"
             ))
         })?;
-        let (kind, suffix, order) = if rest.ends_with(".up.sql") {
-            (quote!(ReversibleUp), ".up.sql", 1)
-        } else if rest.ends_with(".down.sql") {
-            (quote!(ReversibleDown), ".down.sql", 2)
-        } else {
-            (quote!(Simple), ".sql", 0)
-        };
-        let description = rest.trim_end_matches(suffix).replace('_', " ");
+        let description = rest.trim_end_matches(".sql").replace('_', " ");
         let sql = std::fs::read_to_string(entry.path()).map_err(|e| err(e.to_string()))?;
         let no_tx = sql.starts_with("-- no-transaction");
         let checksum = Sha384::digest(sql.as_bytes()).to_vec();
         let file = entry.path().to_string_lossy().into_owned();
         migrations.push((
             version,
-            order,
             quote! {
                 ::sqlx::migrate::Migration {
                     version: #version,
                     description: ::std::borrow::Cow::Borrowed(#description),
-                    migration_type: ::sqlx::migrate::MigrationType::#kind,
+                    migration_type: ::sqlx::migrate::MigrationType::Simple,
                     sql: ::sqlx::SqlStr::from_static(::std::include_str!(#file)),
                     checksum: ::std::borrow::Cow::Borrowed(&[#(#checksum),*]),
                     no_tx: #no_tx,
@@ -68,9 +60,9 @@ pub(crate) fn expand(input: TokenStream) -> syn::Result<TokenStream> {
             },
         ));
     }
-    migrations.sort_by_key(|(version, order, _)| (*version, *order));
+    migrations.sort_by_key(|(version, _)| *version);
     let count = migrations.len();
-    let items = migrations.into_iter().map(|(_, _, tokens)| tokens);
+    let items = migrations.into_iter().map(|(_, tokens)| tokens);
     Ok(quote! {{
         static MIGRATIONS: [::sqlx::migrate::Migration; #count] = [#(#items),*];
         ::sqlx::migrate::Migrator {

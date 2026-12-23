@@ -24,8 +24,6 @@ pub enum Error {
     Protocol(String),
     #[error("no rows returned by a query that expected to return at least one row")]
     RowNotFound,
-    #[error("type named {type_name} not found")]
-    TypeNotFound { type_name: String },
     #[error("column index out of bounds: the len is {len}, but the index is {index}")]
     ColumnIndexOutOfBounds { index: usize, len: usize },
     #[error("no column found for name: {0}")]
@@ -38,8 +36,6 @@ pub enum Error {
     },
     #[error("error occurred while encoding a value: {0}")]
     Encode(#[source] BoxDynError),
-    #[error("error occurred while decoding: {0}")]
-    Decode(#[source] BoxDynError),
     #[error("{0}")]
     Migrate(#[source] Box<super::migrate::MigrateError>),
     #[error("pool timed out while waiting for an open connection")]
@@ -105,11 +101,6 @@ pub trait DatabaseError: 'static + Send + Sync + StdError {
         None
     }
 
-    /// The table the error concerns.
-    fn table(&self) -> Option<&str> {
-        None
-    }
-
     /// The class of the error.
     fn kind(&self) -> ErrorKind;
 
@@ -121,9 +112,6 @@ pub trait DatabaseError: 'static + Send + Sync + StdError {
         matches!(self.kind(), ErrorKind::ForeignKeyViolation)
     }
 
-    fn is_check_violation(&self) -> bool {
-        matches!(self.kind(), ErrorKind::CheckViolation)
-    }
 }
 
 impl dyn DatabaseError {
@@ -132,14 +120,6 @@ impl dyn DatabaseError {
         self.as_any().downcast_ref()
     }
 
-    /// The concrete error.
-    ///
-    /// # Panics
-    /// If it is not an `E`.
-    pub fn downcast_ref<E: DatabaseError>(&self) -> &E {
-        self.try_downcast_ref()
-            .expect("the database error is not of the requested type")
-    }
 }
 
 /// An error report from PostgreSQL.
@@ -157,40 +137,6 @@ impl PgDatabaseError {
         &self.0.code
     }
 
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.0.message
-    }
-
-    #[must_use]
-    pub fn detail(&self) -> Option<&str> {
-        self.0.detail.as_deref()
-    }
-
-    #[must_use]
-    pub fn hint(&self) -> Option<&str> {
-        self.0.hint.as_deref()
-    }
-
-    #[must_use]
-    pub fn schema(&self) -> Option<&str> {
-        self.0.schema.as_deref()
-    }
-
-    #[must_use]
-    pub fn table(&self) -> Option<&str> {
-        self.0.table.as_deref()
-    }
-
-    #[must_use]
-    pub fn column(&self) -> Option<&str> {
-        self.0.column.as_deref()
-    }
-
-    #[must_use]
-    pub fn constraint(&self) -> Option<&str> {
-        self.0.constraint.as_deref()
-    }
 }
 
 impl fmt::Display for PgDatabaseError {
@@ -216,10 +162,6 @@ impl DatabaseError for PgDatabaseError {
 
     fn constraint(&self) -> Option<&str> {
         self.0.constraint.as_deref()
-    }
-
-    fn table(&self) -> Option<&str> {
-        self.0.table.as_deref()
     }
 
     fn kind(&self) -> ErrorKind {

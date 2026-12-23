@@ -50,12 +50,6 @@ impl<DB> QueryBuilder<DB> {
         self
     }
 
-    /// The SQL assembled so far.
-    #[must_use]
-    pub fn sql(&self) -> &str {
-        &self.sql
-    }
-
     fn take(&mut self) -> (SqlStr, PgArguments) {
         let arguments = self
             .arguments

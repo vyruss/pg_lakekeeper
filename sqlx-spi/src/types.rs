@@ -47,13 +47,6 @@ impl<T> From<T> for Json<T> {
     }
 }
 
-impl<T> Json<T> {
-    /// The wrapped value.
-    pub fn into_inner(self) -> T {
-        self.0
-    }
-}
-
 /// A PostgreSQL `interval`, in its three stored parts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct PgInterval {

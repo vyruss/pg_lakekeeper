@@ -60,10 +60,9 @@ fn parse_input(input: ParseStream<'_>) -> syn::Result<Input> {
     Ok(Input { output, sql, args })
 }
 
-/// The directory holding the query descriptors: `SQLX_OFFLINE_DIR`, else the
-/// nearest `.sqlx` directory at or above the calling crate. A `sqlx.toml` beside
-/// the manifest could override inferred types, which these macros do not apply,
-/// so its presence is an error.
+/// The directory holding the query descriptors: the nearest `.sqlx` directory at
+/// or above the calling crate. A `sqlx.toml` beside the manifest could override
+/// inferred types, which these macros do not apply, so its presence is an error.
 fn descriptor_dir() -> Result<PathBuf, String> {
     let manifest =
         std::env::var("CARGO_MANIFEST_DIR").map_err(|e| format!("CARGO_MANIFEST_DIR: {e}"))?;
@@ -71,9 +70,6 @@ fn descriptor_dir() -> Result<PathBuf, String> {
         return Err(format!(
             "{manifest}/sqlx.toml is not supported by the SPI replacement of sqlx"
         ));
-    }
-    if let Some(dir) = std::env::var_os("SQLX_OFFLINE_DIR") {
-        return Ok(PathBuf::from(dir));
     }
     Path::new(&manifest)
         .ancestors()
@@ -177,7 +173,6 @@ struct Column {
 
 /// The identifier and the overrides in a column name: `name`, then optionally
 /// `!` or `?`, then optionally `: Type` (`: _` for a wildcard).
-/// A column name parsed into its identifier and overrides.
 struct ColumnDecl {
     ident: Ident,
     /// `Some(false)` for `!`, `Some(true)` for `?`.

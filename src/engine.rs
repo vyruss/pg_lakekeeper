@@ -25,7 +25,7 @@ use std::{
     sync::{LazyLock, Mutex, MutexGuard},
 };
 
-use sqlx::{Column, DbError, Engine, Output, Param, TxId, postgres::PgSeverity};
+use sqlx::{Column, DbError, Engine, Output, Param, TxId};
 use pgrx::{PgTryBuilder, pg_sys, pg_sys::panic::CaughtError};
 
 /// The engine every Lakekeeper statement of this process runs on.
@@ -282,23 +282,14 @@ unsafe fn copy_error() -> (Box<DbError>, *mut pg_sys::ErrorData) {
     let code = (0..5)
         .map(|i| char::from(b'0' + ((e.sqlerrcode >> (6 * i)) & 0x3f) as u8))
         .collect::<String>();
-    let severity = if e.elevel >= pg_sys::PANIC as c_int {
-        PgSeverity::Panic
-    } else if e.elevel >= pg_sys::FATAL as c_int {
-        PgSeverity::Fatal
-    } else {
-        PgSeverity::Error
-    };
     let error = DbError {
-        severity,
-        code,
-        message: text(e.message).unwrap_or_default(),
         detail: text(e.detail),
         hint: text(e.hint),
         schema: text(e.schema_name),
         table: text(e.table_name),
         column: text(e.column_name),
         constraint: text(e.constraint_name),
+        ..DbError::new(code, text(e.message).unwrap_or_default())
     };
     (Box::new(error), edata)
 }
@@ -743,7 +734,7 @@ fn joined_snapshot(mode: Mode, plan_read_only: bool) -> Option<pg_sys::Snapshot>
     let (xact_snapshot, active) = unsafe {
         (pg_sys::XactIsoLevel >= pg_sys::XACT_REPEATABLE_READ as c_int, pg_sys::ActiveSnapshotSet())
     };
-    if reads_at_statement_snapshot && plan_read_only && active && !latest {
+    if reads_at_statement_snapshot && plan_read_only && active {
         None
     } else if latest || xact_snapshot || !active {
         // SAFETY: inside the caller's transaction.
@@ -789,7 +780,7 @@ unsafe fn run_statement(s: &mut State, scope: Scope, sql: &CStr, params: &[Param
             params.iter().map(|p| receive(p)).unzip();
         pg_sys::CommandCounterIncrement();
         let before = (pg_sys::GetCurrentCommandId(false), pg_sys::GetTopTransactionIdIfAny());
-        let read_at_statement = matches!(mode, Mode::Joined { reads_at_statement_snapshot: true, latest: false })
+        let read_at_statement = matches!(mode, Mode::Joined { reads_at_statement_snapshot: true, .. })
             && plan.read_only
             && pg_sys::ActiveSnapshotSet();
         let (values, nulls) = (values.as_mut_ptr(), nulls.as_mut_ptr());
@@ -1010,12 +1001,6 @@ impl Engine for SpiEngine {
         }
         if l.failed {
             return Err(synthesized("25P02", "the transaction was rolled back after an error"));
-        }
-        if let Some(parent) = l.parent
-            && l.wrote
-            && let Some(p) = s.open.get_mut(&parent)
-        {
-            p.wrote = true;
         }
         match (mode, l.subxact) {
             (Mode::Owned, Some(sub)) if sub.is_current() => {

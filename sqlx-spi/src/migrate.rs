@@ -9,7 +9,7 @@ use std::{
 
 use super::{
     engine::installed,
-    error::{BoxDynError, Error},
+    error::Error,
     handles::PgConnection,
     query::{AssertSqlSafe, SqlStr, query, query_as},
 };
@@ -18,7 +18,6 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MigrationType {
     Simple,
-    ReversibleUp,
     ReversibleDown,
 }
 
@@ -75,18 +74,10 @@ pub enum MigrateError {
     Execute(#[from] Error),
     #[error("while executing migration {1}: {0}")]
     ExecuteMigration(#[source] Error, i64),
-    #[error("while resolving migrations: {0}")]
-    Source(#[source] BoxDynError),
     #[error("migration {0} was previously applied but is missing in the resolved migrations")]
     VersionMissing(i64),
     #[error("migration {0} was previously applied but has been modified")]
     VersionMismatch(i64),
-    #[error("migration {0} is not present in the migration source")]
-    VersionNotPresent(i64),
-    #[error("migration {0} is older than the latest applied migration {1}")]
-    VersionTooOld(i64, i64),
-    #[error("migration {0} is newer than the latest applied migration {1}")]
-    VersionTooNew(i64, i64),
     #[error("migration {0} is partially applied; fix and remove row from `_sqlx_migrations` table")]
     Dirty(i64),
 }

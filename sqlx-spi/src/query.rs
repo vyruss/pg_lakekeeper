@@ -101,11 +101,6 @@ impl PgArguments {
         self.params.len()
     }
 
-    /// Whether no value is bound.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.params.is_empty()
-    }
 }
 
 fn encode_param<T: Encode + Type>(value: &T) -> Result<Param> {
@@ -298,17 +293,6 @@ impl<'q, DB, F, O> Map<'q, DB, F, PgArguments>
 where
     F: FnMut(PgRow) -> Result<O>,
 {
-    /// Runs the statement and returns its row count.
-    ///
-    /// # Errors
-    /// If the statement fails.
-    pub async fn execute<'e, E: Executor<'e, Database = DB>>(
-        self,
-        executor: E,
-    ) -> Result<PgQueryResult> {
-        self.query.execute(executor).await
-    }
-
     /// Runs the statement and returns its first row as a value.
     ///
     /// # Errors

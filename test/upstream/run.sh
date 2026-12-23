@@ -11,8 +11,8 @@
 set -eu
 
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-jobs=${UPSTREAM_TEST_JOBS:-4}
-out=${UPSTREAM_TEST_OUT:-$(mktemp -d)}
+jobs=4
+out=$(mktemp -d)
 export PGUSER="${PGUSER:-postgres}"
 
 psql_q() { psql -v ON_ERROR_STOP=1 -X -q "$@"; }
