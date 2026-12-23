@@ -1,8 +1,8 @@
 #!/bin/sh
 # Tests the native part on a server that preloads the library: migrate(),
-# request() inside the caller's transaction, and the HTTP and task workers. With
-# `without-http-workers`, tests a server that runs no HTTP worker, after a run
-# without it.
+# request() inside the caller's transaction, and the HTTP and task workers. After
+# that run, `without-http-workers` tests a server that runs no HTTP worker, and
+# `without-login` one that listens on every address with no authentication.
 # Invoked by ci/native-test.sh; not meant to be run on a developer machine.
 set -eu
 
@@ -57,6 +57,15 @@ objects() {
 }
 
 table='{"name": "t1", "schema": {"type": "struct", "schema-id": 0, "fields": [{"id": 1, "name": "id", "required": true, "type": "long"}]}}'
+
+if [ "${1:-}" = without-login ]; then
+    echo '--- with no authentication configured, no HTTP worker serves the network ---'
+    wait_for 'task workers' 30 1 task_workers
+    expect 'HTTP workers' "$(http_workers)" 0
+    expect 'a connection' "$(curl -s -o /dev/null -w '%{http_code}' "$api/health" || true)" 000
+    echo 'native tests without a login passed'
+    exit 0
+fi
 
 if [ "${1:-}" = without-http-workers ]; then
     echo '--- with no HTTP worker, the task worker runs while the server runs ---'

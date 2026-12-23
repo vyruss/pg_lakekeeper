@@ -108,6 +108,11 @@ pub fn settings(schema: &str) -> [(&'static str, String); 7] {
     ]
 }
 
+/// Whether Lakekeeper's configuration names a way to authenticate requests.
+pub fn authenticates() -> bool {
+    CONFIG.openid_provider_uri.is_some() || !CONFIG.openid_providers.is_empty() || CONFIG.enable_kubernetes_authentication
+}
+
 /// The catalog and secrets state over the engine.
 pub fn state() -> (CatalogState, SecretsState) {
     let pool = sqlx::PgPool::new();

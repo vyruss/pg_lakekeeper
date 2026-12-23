@@ -3,8 +3,9 @@
 # library in a server container, restarts the server with the library preloaded,
 # and runs ci/native-inside.sh with an S3 store, NATS and Kafka on the same
 # network. Then checks the audit records in the server log and the cloud events
-# NATS and Kafka received. Then restarts the server with no HTTP worker and runs
-# the part of ci/native-inside.sh for that.
+# NATS and Kafka received. Then restarts the server with no HTTP worker, and with
+# no loopback address and no authentication, and runs the part of
+# ci/native-inside.sh for each.
 set -eu
 
 pg=${1:-18}
@@ -82,12 +83,22 @@ wait_ready
 docker run --rm --network "$network" --entrypoint sh "$minio" -c \
     'mc alias set s3 http://minio:9000 minio-root-user minio-root-password >/dev/null && mc mb -q s3/warehouse s3/soft'
 
-status=0
-docker exec "$container" /src/ci/native-inside.sh || status=$?
-if [ "$status" -ne 0 ]; then
-    docker logs "$container" 2>&1 | tail -40 >&2
-    exit "$status"
-fi
+# Runs a part of ci/native-inside.sh.
+inside() {
+    status=0
+    docker exec "$container" /src/ci/native-inside.sh "$@" || status=$?
+    if [ "$status" -ne 0 ]; then
+        docker logs "$container" 2>&1 | tail -40 >&2
+        exit "$status"
+    fi
+}
+# Restarts the server with the settings changed by the statements given.
+restart_with() {
+    for sql in "$@"; do docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c "$sql"; done
+    docker restart "$container" >/dev/null
+    wait_ready
+}
+inside
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 # The namespace over_http was created over HTTP and kept through request().
@@ -103,12 +114,7 @@ printf '%s\n' "$consumed" | grep over_http >/dev/null || fail 'Kafka received no
 ! printf '%s\n' "$consumed" | grep kept >/dev/null || fail 'Kafka received an event for a request inside a transaction'
 echo 'audit records and cloud events checked'
 
-docker exec "$container" psql -U postgres -X -q -v ON_ERROR_STOP=1 -c 'ALTER SYSTEM SET pg_lakekeeper.http_workers = 0'
-docker restart "$container" >/dev/null
-wait_ready
-status=0
-docker exec "$container" /src/ci/native-inside.sh without-http-workers || status=$?
-if [ "$status" -ne 0 ]; then
-    docker logs "$container" 2>&1 | tail -40 >&2
-    exit "$status"
-fi
+restart_with 'ALTER SYSTEM SET pg_lakekeeper.http_workers = 0'
+inside without-http-workers
+restart_with 'ALTER SYSTEM RESET pg_lakekeeper.http_workers' "ALTER SYSTEM SET pg_lakekeeper.listen_address = '0.0.0.0:8181'"
+inside without-login

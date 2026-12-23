@@ -190,7 +190,8 @@ Lakekeeper stores. Some settings work differently inside PostgreSQL:
 - The authorizer is Lakekeeper's allow-all authorizer, or OpenFGA with
   `LAKEKEEPER__AUTHZ_BACKEND=openfga` and the `LAKEKEEPER__OPENFGA__*` settings;
   `migrate()` then writes the authorization model to OpenFGA. Authentication is
-  what Lakekeeper's configuration selects, such as OpenID Connect.
+  what Lakekeeper's configuration selects, such as OpenID Connect. Without it, the
+  HTTP workers serve a loopback address only.
 - Audit records, when Lakekeeper's configuration turns them on, go to the server
   log.
 - Cloud events go to the NATS and Kafka destinations Lakekeeper's configuration
@@ -266,7 +267,9 @@ worker beyond the first exits once it answered no request for
 connection, so that the client's next request goes to an idle worker; the requests
 of one HTTP/2 connection are all answered by the worker that accepted it, one at a
 time. If the address cannot be bound, for example because another server uses it,
-the server logs a warning and starts no HTTP worker.
+the server logs a warning and starts no HTTP worker. It does the same for an
+address other than loopback when Lakekeeper's configuration names no
+authentication, so that the catalog is never open to the network without a login.
 
 A `GET` or `HEAD` request may name a snapshot exported with `pg_export_snapshot()`
 in the `Pg-Lakekeeper-Snapshot` header. The request is then answered at that

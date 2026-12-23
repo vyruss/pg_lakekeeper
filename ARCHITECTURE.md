@@ -351,7 +351,9 @@ With the library in `shared_preload_libraries`, the postmaster binds
 a background worker connected to `pg_lakekeeper.database` as
 `pg_lakekeeper.worker_role`, which accepts connections on that one socket. An
 address that cannot be bound, for example because another server already serves
-it, is logged, and no worker starts.
+it, is logged, and no worker starts. The same holds for an address other than
+loopback when Lakekeeper's configuration names no authentication, neither an OpenID
+Connect provider nor Kubernetes.
 
 The workers count, in shared memory, how many of them run and how many answer a
 request. A worker that starts a request while every running worker is busy asks
@@ -432,7 +434,7 @@ and if there are any, starts one as a dynamic background worker. The task worker
 exits once it ran no task for `pg_lakekeeper.worker_idle_exit`. A task worker that
 starts while another runs, which can happen after the first HTTP worker is
 restarted, exits at once. On a server with no HTTP worker, because
-`pg_lakekeeper.http_workers` is zero or the address cannot be bound, the
+`pg_lakekeeper.http_workers` is zero or the address is not served, the
 postmaster starts the task worker and restarts it after 5 seconds. A running task
 worker also runs the materializer, whose transactions take turns with the tasks'
 in the same way.
@@ -609,7 +611,9 @@ request over HTTP and none for a request through `request()`. Then it restarts t
 server with `pg_lakekeeper.http_workers` at zero and checks that the task worker
 runs while the server runs, purging the files of a table dropped through
 `request()` and turning a due task schedule into a task, and that it exits when
-told to stop and is started again.
+told to stop and is started again. A last restart, with a
+`pg_lakekeeper.listen_address` other than loopback and no authentication configured,
+checks that no HTTP worker starts.
 
 `ci/openfga-test.sh <major>` runs the server with Lakekeeper's OpenFGA authorizer,
 an OpenFGA server, and an OpenID Connect provider that serves a key the script

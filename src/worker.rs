@@ -92,7 +92,8 @@ const REQUEST_WAIT: Duration = Duration::from_millis(100);
 /// serve on it, if `most`, the most HTTP workers that may run, is not zero. The
 /// address is bound once, here in the postmaster, so that the workers share one
 /// socket and a second server that asks for the same address fails to bind it. A
-/// failure is logged and no worker is registered. Returns whether one is.
+/// failure is logged and no worker is registered, as for an address other than
+/// loopback when no request would be authenticated. Returns whether one is.
 pub fn register(most: i32) -> bool {
     if most == 0 {
         return false;
@@ -105,6 +106,12 @@ pub fn register(most: i32) -> bool {
             return false;
         }
     };
+    if !listener.local_addr().is_ok_and(|a| a.ip().is_loopback()) && !catalog::authenticates() {
+        pgrx::warning!(
+            "no HTTP worker starts: {address} is not a loopback address, and Lakekeeper's configuration names no authentication"
+        );
+        return false;
+    }
     LISTENER.store(std::os::fd::IntoRawFd::into_raw_fd(listener), Ordering::Relaxed);
     crate::background_worker("http", false).load();
     true
